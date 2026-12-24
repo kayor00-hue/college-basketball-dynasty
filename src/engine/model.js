@@ -48,7 +48,7 @@ export const DIVISION_INFO = {
   }
 };
 
-export const SKINS = ['#f1c27d', '#c68642', '#8d5524', '#5c3a21'];
+export const SKINS = ['#f4d0a0', '#e1ad78', '#c68642', '#a96c3b', '#8d5524', '#5c3a21'];
 export const HAIR_STYLES = ['SHORT', 'FLAT TOP', 'CURLY', 'BALD', 'LONG'];
 
 export const POS_START = {
@@ -312,7 +312,7 @@ export function progressPlayer(p, rng) {
   return p;
 }
 
-export function resetLeagueForNewSeason(league, rng) {
+export function resetLeagueForNewSeason(league, rng, options = {}) {
   const used = collectNames(league);
   for (const t of league.teams) {
     const next = [];
@@ -320,7 +320,7 @@ export function resetLeagueForNewSeason(league, rng) {
       const np = progressPlayer(p, rng);
       if (np) next.push(np);
     }
-    while (next.length < 10) {
+    while (next.length < 10 && t.id !== options.deferFillTeamId) {
       next.push(makePlayer(rng, { division: t.division, prestige: t.prestige, year: 'FR', usedNames: used, teamId: t.id }));
     }
     t.roster = next;

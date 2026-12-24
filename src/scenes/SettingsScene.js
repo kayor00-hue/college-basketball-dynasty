@@ -25,6 +25,7 @@ export class SettingsScene extends Phaser.Scene {
   init(data) {
     this.sceneData = data || {};
     this.confirm = this.sceneData.confirm || null;
+    this.animateQuickTimeReveal = !!this.sceneData.animateQuickTimeReveal;
   }
 
   create() {
@@ -35,7 +36,9 @@ export class SettingsScene extends Phaser.Scene {
     const { cx, x: ix, right, innerW } = contentFrame(w);
 
     this.gfx = this.add.graphics().setDepth(0);
-    drawArena(this.gfx, w, h, { floorTop: 0.16 });
+    const currentCareer = (save.lastMode && save[save.lastMode]) || save.player || save.coach;
+    const currentTeam = currentCareer && currentCareer.league && currentCareer.league.teams.find((team) => team.id === currentCareer.teamId);
+    drawArena(this.gfx, w, h, { floorTop: 0.16, teamColors: currentTeam && currentTeam.colors, teamShort: currentTeam && currentTeam.short });
     addTopBar(this, w, 'SETTINGS', { onBack: () => this.scene.start('Menu') });
 
     const panelW = contentFrame(w).cw;
@@ -52,6 +55,42 @@ export class SettingsScene extends Phaser.Scene {
       depth: 4
     });
     y += 74;
+
+    // Match highlight animations
+    addPanel(this, cx, y, panelW, 62, { depth: 1 });
+    makeText(this, ix, y + 15, 'MATCH HIGHLIGHTS', 12, COLORS.cream, { depth: 3 });
+    makeText(this, ix, y + 36, 'Play the court reel before final scores.', 8, COLORS.muted, { depth: 3 });
+    const highlightsOn = save.settings.matchHighlights !== false;
+    const highlightsButton = makeButton(this, right - 36, y + 31, highlightsOn ? 'ON' : 'OFF', () => this.toggleMatchHighlights(), highlightsOn ? 'green' : 'dark', {
+      size: 13,
+      padX: 16,
+      padY: 8,
+      depth: 4
+    });
+    if (this.animateQuickTimeReveal) {
+      highlightsButton.setScale(0.84).setAlpha(0.65);
+      this.tweens.add({ targets: highlightsButton, scale: 1, alpha: 1, duration: 240, ease: 'Back.easeOut' });
+    }
+    y += 74;
+
+    if (highlightsOn) {
+      const quickPanel = addPanel(this, cx, y, panelW, 52, { depth: 1, accentColor: C.sky });
+      const quickTitle = makeText(this, ix, y + 12, 'QUICK TIME EVENTS', 10, COLORS.cream, { depth: 3 });
+      const quickDescription = makeText(this, ix, y + 31, 'Timed prompts during the court reel.', 7, COLORS.muted, { depth: 3 });
+      const quickTimeOn = !!save.settings.quickTimeEvents;
+      const quickButton = makeButton(this, right - 30, y + 26, quickTimeOn ? 'ON' : 'OFF', () => this.toggleQuickTimeEvents(), quickTimeOn ? 'green' : 'dark', {
+        size: 10,
+        padX: 11,
+        padY: 5,
+        depth: 4
+      });
+      if (this.animateQuickTimeReveal) {
+        const revealItems = [quickPanel, quickTitle, quickDescription, quickButton];
+        revealItems.forEach((item) => item.setAlpha(0).setScale(0.9));
+        this.tweens.add({ targets: revealItems, alpha: 1, scale: 1, duration: 260, delay: 250, ease: 'Back.easeOut' });
+      }
+      y += 64;
+    }
 
     // Saved careers
     const player = save.player;
@@ -118,7 +157,10 @@ export class SettingsScene extends Phaser.Scene {
       { depth: 3, wrap: innerW, regular: true, lineSpacing: 2 }
     );
 
-    makeText(this, w / 2, h - 16, 'M = SOUND · ESC = BACK', 9, COLORS.muted, { origin: 0.5, depth: 3 });
+    const hint = highlightsOn
+      ? 'M = SOUND · A = HIGHLIGHTS · Q = QUICK TIME · ESC = BACK'
+      : 'M = SOUND · A = HIGHLIGHTS · ESC = BACK';
+    makeText(this, w / 2, h - 16, hint, 8, COLORS.muted, { origin: 0.5, depth: 3 });
 
     if (this.confirm) this.buildConfirm(w, h);
 
@@ -132,6 +174,8 @@ export class SettingsScene extends Phaser.Scene {
       }
       if (k === 'escape') this.scene.start('Menu');
       else if (k === 'm') this.toggleSound();
+      else if (k === 'a') this.toggleMatchHighlights();
+      else if (k === 'q' && highlightsOn) this.toggleQuickTimeEvents();
     });
 
     bindResizeRestart(this, () => ({ confirm: this.confirm }));
@@ -181,6 +225,27 @@ export class SettingsScene extends Phaser.Scene {
     save.settings.muted = next;
     saveState(save);
     if (!next) sfx('click');
+    haptic('tick');
+    this.scene.restart({});
+  }
+
+  toggleMatchHighlights() {
+    const save = loadSave();
+    save.settings.matchHighlights = !save.settings.matchHighlights;
+    saveState(save);
+    unlockAudio();
+    if (save.settings.matchHighlights) sfx('click');
+    haptic('tick');
+    this.scene.restart({ animateQuickTimeReveal: save.settings.matchHighlights });
+  }
+
+  toggleQuickTimeEvents() {
+    const save = loadSave();
+    if (!save.settings.matchHighlights) return;
+    save.settings.quickTimeEvents = !save.settings.quickTimeEvents;
+    saveState(save);
+    unlockAudio();
+    if (save.settings.quickTimeEvents) sfx('click');
     haptic('tick');
     this.scene.restart({});
   }

@@ -4,8 +4,10 @@
 import { buildTextures, ensurePortrait, addBadge, ensureCoachPortrait } from '../art.js';
 import { haptic } from '../haptics.js';
 import { unlockAudio, sfx } from '../audio.js';
-import { drawArena } from '../court.js';
+import { drawArena, TOURNAMENT_COLORS, TOURNAMENT_PALETTE } from '../court.js';
 import {
+  FONT,
+  TEXT_RESOLUTION,
   COLORS,
   C,
   makeText,
@@ -21,9 +23,11 @@ import {
   fmt1,
   bindResizeRestart,
   addModal,
-  setupViewport
+  setupViewport,
+  IS_TOUCH
 } from '../ui.js';
 import { loadSave, saveState } from '../state.js';
+import { buildRecordBook } from '../recordBookView.js';
 import {
   userTeam,
   autoLineup,
@@ -31,10 +35,22 @@ import {
   coachPlayTournament,
   coachSimTournamentRound,
   coachFinishSeason,
+  ensureRecruitBattles,
+  canCommitRecruit,
+  recruitBidCost,
+  coachBidRecruit,
+  coachPromiseRecruit,
   coachSignRecruit,
+  coachSignTransfer,
+  coachStartNextSeason,
   coachReleasePlayer,
   coachSwapStarter,
   coachTrain,
+  coachUpgradeFacility,
+  ensureCoachFacilities,
+  FACILITIES,
+  FACILITY_LEVEL_CAP,
+  facilityUpgradeCost,
   coachSetStrategy,
   TRAINING_LABELS,
   TRAINING_DESC
@@ -49,8 +65,27 @@ const TABS = [
   { key: 'train', label: 'TRAIN' },
   { key: 'tactics', label: 'TACTICS' },
   { key: 'season', label: 'SEASON' },
-  { key: 'league', label: 'LEAGUE' }
+  { key: 'league', label: 'LEAGUE' },
+  { key: 'records', label: 'RECORD BOOK' },
+  { key: 'facilities', label: 'FACILITIES' }
 ];
+
+function makeCoachActionButton(scene, x, y, label, onClick, variant, opts = {}) {
+  const button = makeButton(scene, x, y, label, onClick, variant, opts);
+  if (opts.disabled) return button;
+  const hitWidth = Math.max(64, button.width + 12);
+  const hitHeight = Math.max(32, button.height + 8);
+  const depth = opts.depth !== undefined ? opts.depth : 10;
+  const hitArea = scene.add
+    .rectangle(x, y, hitWidth, hitHeight, 0x000000, 0.001)
+    .setOrigin(opts.originX !== undefined ? opts.originX : 0.5, opts.originY !== undefined ? opts.originY : 0.5)
+    .setDepth(depth + 1);
+  hitArea.setInteractive({ useHandCursor: true });
+  hitArea.on('pointerdown', () => onClick());
+  hitArea.on('pointerover', () => button.setAlpha(0.88));
+  hitArea.on('pointerout', () => button.setAlpha(1));
+  return button;
+}
 
 export class CoachCareerScene extends Phaser.Scene {
   constructor() {
@@ -60,9 +95,14 @@ export class CoachCareerScene extends Phaser.Scene {
   init(data) {
     const d = data || {};
     this.tab = d.tab || 'roster';
+    this.recordSection = d.recordSection || 'records';
+    this.recordPage = Math.max(0, d.recordPage || 0);
     this.page = d.page || 0;
     this.slot = d.slot !== undefined ? d.slot : 0;
     this.playerId = d.playerId || null;
+    this.recruitSelection = d.recruitSelection || 0;
+    this.portalSelection = d.portalSelection || 0;
+    this.facilitySelection = d.facilitySelection || 0;
     this.msg = d.msg || '';
     this.fresh = !!d.fresh;
   }
@@ -76,31 +116,78 @@ export class CoachCareerScene extends Phaser.Scene {
       this.scene.start('Menu');
       return;
     }
+    const recruitsChanged = ensureRecruitBattles(cc);
+    const facilitiesChanged = ensureCoachFacilities(cc);
+    if (recruitsChanged || facilitiesChanged) saveState(save);
+    if (cc.awardsCeremonyPending && cc.awardsCeremony) {
+      this.scene.start('Awards', { mode: 'coach' });
+      return;
+    }
+    if (this.tab === 'portal' && cc.phase !== 'offseason') this.tab = 'season';
     this.save = save;
     this.cc = cc;
     const team = userTeam(cc);
+    this.postseason = cc.phase === 'tournament' && !!cc.tournament;
 
     const { w, h } = setupViewport(this);
     this.gfx = this.add.graphics().setDepth(0);
-    drawArena(this.gfx, w, h, { floorTop: 0.12 });
+    drawArena(this.gfx, w, h, {
+      floorTop: 0.12,
+      teamColors: this.postseason ? TOURNAMENT_COLORS : team.colors,
+      teamShort: team.short,
+      palette: this.postseason ? TOURNAMENT_PALETTE : undefined
+    });
 
     addTopBar(this, w, 'COACH DYNASTY', {
       onBack: () => this.scene.start('Menu'),
       right: `${fmtMoney(cc.nilBudget)} NIL`
     });
 
-    const tabsH = buildTabs(this, TABS, this.tab, 58, w, (key) => this.switchTab(key));
+    const visibleTabs = cc.phase === 'offseason' ? [...TABS, { key: 'portal', label: 'PORTAL' }] : TABS;
+    const tabsH = buildTabs(
+      this,
+      visibleTabs,
+      this.tab,
+      58,
+      w,
+      (key) => this.switchTab(key),
+      12,
+      this.postseason ? parseInt(TOURNAMENT_COLORS[0].replace('#', ''), 16) : parseInt(team.colors[0].replace('#', ''), 16)
+    );
     let contentTop = 58 + tabsH + 4;
 
     let phaseLabel = '';
     if (cc.phase === 'regular') {
       phaseLabel = `REGULAR SEASON · GAME ${Math.min(cc.week + 1, cc.league.schedule.length)}/${cc.league.schedule.length}`;
+    } else if (cc.phase === 'offseason') {
+      phaseLabel = 'OFFSEASON · TRANSFER PORTAL OPEN';
     } else if (cc.tournament) {
-      phaseLabel = cc.tournament.champion
-        ? 'DIVISION CHAMPIONS'
-        : `DIVISION TOURNAMENT · ${cc.tournament.rounds[Math.min(cc.tournament.round, 2)].name}`;
+      const tournament = cc.tournament;
+      const currentRound = tournament.rounds[Math.min(tournament.round, tournament.rounds.length - 1)];
+      const userAlive = currentRound && currentRound.matchups.some((matchup) => matchup.a === cc.teamId || matchup.b === cc.teamId);
+      if (tournament.champion) {
+        phaseLabel = 'DIVISION CHAMPIONS';
+      } else if (userAlive) {
+        phaseLabel = `DIVISION TOURNAMENT · ${currentRound.name}`;
+      } else if (tournament.seeds.includes(cc.teamId)) {
+        const eliminationRound = tournament.rounds.find((entry) =>
+          entry.matchups.some((matchup) =>
+            (matchup.a === cc.teamId || matchup.b === cc.teamId) && matchup.winner && matchup.winner !== cc.teamId
+          )
+        );
+        phaseLabel = `ELIMINATED IN ${eliminationRound ? eliminationRound.name : 'THE TOURNAMENT'}`;
+      } else {
+        phaseLabel = 'MISSED THE TOP EIGHT';
+      }
     }
-    makeText(this, w / 2, contentTop, `YEAR ${cc.seasonNumber} · ${team.name} · ${cc.record.w}-${cc.record.l} · ${phaseLabel}`, 8, COLORS.gold, {
+    this.add
+      .rectangle(w / 2, contentTop + 7, w, 18, this.postseason ? 0x15112b : C.panel, 0.96)
+      .setDepth(3)
+      .setStrokeStyle(1, this.postseason ? TOURNAMENT_PALETTE.wallLight : C.line, 1);
+    const statusText = this.postseason
+      ? `YEAR ${cc.seasonNumber} · ${team.short} ${cc.record.w}-${cc.record.l} · ${phaseLabel.replace('DIVISION ', '')}`
+      : `YEAR ${cc.seasonNumber} · ${team.name} · ${cc.record.w}-${cc.record.l} · ${phaseLabel}`;
+    makeText(this, w / 2, contentTop, statusText, 8, this.postseason ? TOURNAMENT_COLORS[1] : COLORS.gold, {
       origin: 0.5,
       depth: 4
     });
@@ -108,10 +195,14 @@ export class CoachCareerScene extends Phaser.Scene {
 
     if (this.tab === 'lineup') this.buildLineup(w, h);
     else if (this.tab === 'recruit') this.buildRecruit(w, h);
+    else if (this.tab === 'portal') this.buildTransferPortal(w, h);
     else if (this.tab === 'train') this.buildTrain(w, h);
     else if (this.tab === 'tactics') this.buildTactics(w, h);
     else if (this.tab === 'season') this.buildSeason(w, h);
     else if (this.tab === 'league') this.buildLeague(w, h);
+    else if (this.tab === 'records') {
+      buildRecordBook(this, w, h, this.contentTop, this.save, this.recordSection, this.recordPage, (section, page) => this.setRecordBook(section, page));
+    } else if (this.tab === 'facilities') this.buildFacilities(w, h);
     else this.buildRoster(w, h);
 
     if (this.msg) this.showToast(w, h, this.msg);
@@ -135,9 +226,53 @@ export class CoachCareerScene extends Phaser.Scene {
         if (k === 'enter' || k === ' ' || k === 'escape') this.dismissFresh();
         return;
       }
-      const map = { '1': 'roster', '2': 'lineup', '3': 'recruit', '4': 'train', '5': 'tactics', '6': 'season', '7': 'league' };
-      if (map[k]) this.switchTab(map[k]);
-      else if (k === 'escape') {
+      if (this.tab === 'records' && this.recordSection === 'banners') {
+        if (k === 'arrowleft') {
+          this.setRecordBook('banners', this.recordPage + 1);
+          return;
+        }
+        if (k === 'arrowright' && this.recordPage > 0) {
+          this.setRecordBook('banners', this.recordPage - 1);
+          return;
+        }
+      }
+      const tabMap = { '1': 'roster', '2': 'lineup', '3': 'recruit', '4': 'train', '5': 'tactics', '6': 'season', '7': 'league', '8': 'records', f: 'facilities' };
+      if (cc.phase === 'offseason') tabMap['9'] = 'portal';
+      if (tabMap[k]) {
+        this.switchTab(tabMap[k]);
+        return;
+      }
+      if (this.tab === 'facilities') {
+        if (k === 'arrowleft') this.moveFacilitySelection(-1);
+        else if (k === 'arrowright') this.moveFacilitySelection(1);
+        else if (k === 'arrowup') this.moveFacilitySelection(-this.facilityColumns);
+        else if (k === 'arrowdown') this.moveFacilitySelection(this.facilityColumns);
+        else if (k === 'enter' || k === ' ' || k === 'u') this.upgradeSelectedFacility();
+        else if (k === 'escape') this.scene.start('Menu');
+        return;
+      }
+      if (this.tab === 'recruit') {
+        if (k === 'escape') {
+          sfx('click');
+          this.scene.start('Menu');
+        } else if (k === 'arrowdown' || k === 'arrowright') this.moveRecruitSelection(1);
+        else if (k === 'arrowup' || k === 'arrowleft') this.moveRecruitSelection(-1);
+        else if (k === 'b') this.recruitAction('bid');
+        else if (k === 'p') this.recruitAction('promise');
+        else if (k === 'enter' || k === ' ') this.recruitAction('commit');
+        return;
+      }
+      if (this.tab === 'portal') {
+        if (k === 'escape') {
+          sfx('click');
+          this.scene.start('Menu');
+        } else if (k === 'arrowdown' || k === 'arrowright') this.movePortalSelection(1);
+        else if (k === 'arrowup' || k === 'arrowleft') this.movePortalSelection(-1);
+        else if (k === 'enter') this.signSelectedTransfer();
+        else if (k === ' ' || k === 's') this.startNextSeason();
+        return;
+      }
+      if (k === 'escape') {
         sfx('click');
         this.scene.start('Menu');
       } else if (k === 'enter' || k === ' ') {
@@ -147,26 +282,38 @@ export class CoachCareerScene extends Phaser.Scene {
 
     bindResizeRestart(this, () => ({
       tab: this.tab,
+      recordSection: this.recordSection,
+      recordPage: this.recordPage,
       page: this.page,
       slot: this.slot,
       playerId: this.playerId,
+      facilitySelection: this.facilitySelection,
       msg: this.msg,
       fresh: this.fresh
     }));
   }
 
   switchTab(key) {
-    if (key === this.tab) return;
+    if (key === this.tab || (key === 'portal' && this.cc.phase !== 'offseason')) return;
     unlockAudio();
     haptic('tick');
     sfx('click');
-    this.scene.restart({ tab: key });
+    this.scene.restart({
+      tab: key,
+      recordSection: this.recordSection,
+      recordPage: this.recordPage
+    });
+  }
+
+  setRecordBook(section, page = 0) {
+    this.scene.restart({ tab: 'records', recordSection: section, recordPage: Math.max(0, page) });
   }
 
   showToast(w, h, msg) {
     const toast = this.add
       .text(w / 2, h - 28, msg, {
-        fontFamily: '"Courier New", Courier, monospace',
+        fontFamily: FONT,
+        resolution: TEXT_RESOLUTION,
         fontSize: '11px',
         fontStyle: 'bold',
         color: COLORS.cream,
@@ -418,13 +565,35 @@ export class CoachCareerScene extends Phaser.Scene {
   buildRecruit(w, h) {
     const cc = this.cc;
     const team = userTeam(cc);
-    const { cx, x: ix, right, innerW } = contentFrame(w);
+    const { x: ix, right, innerW } = contentFrame(w);
+    const perPage = 4;
+    const pages = Math.max(1, Math.ceil(cc.recruits.length / perPage));
+    const page = Math.max(0, Math.min(this.page, pages - 1));
+    this.page = page;
+    const recruits = cc.recruits.slice(page * perPage, page * perPage + perPage);
+    this.recruitSelection = Math.max(0, Math.min(this.recruitSelection, recruits.length - 1));
     let y = this.contentTop;
 
-    makeText(this, ix, y, `NIL BUDGET ${fmtMoney(cc.nilBudget)} · ROSTER ${team.roster.length}/12`, 10, COLORS.gold, { depth: 4 });
-    y += 18;
+    makeText(this, ix, y, `NIL ${fmtMoney(cc.nilBudget)} · ROSTER ${team.roster.length}/12`, 9, COLORS.gold, { depth: 4 });
+    makeText(this, right, y, `BOARD ${page + 1}/${pages}`, 8, COLORS.muted, { origin: 1, depth: 4 });
+    y += 11;
+    makeText(
+      this,
+      ix,
+      y,
+      IS_TOUCH ? 'OUTBID RIVALS WITH NIL OR PROMISE A STARTING ROLE' : 'ARROWS SELECT · B BID NIL · P PROMISE · ENTER COMMIT',
+      7,
+      COLORS.sky,
+      { depth: 4 }
+    );
+    y += 11;
 
-    if (!cc.recruits.length) {
+    if (team.roster.length >= 12) {
+      makeText(this, ix, y, 'ROSTER FULL · RELEASE A PLAYER FROM ROSTER TAB TO RECRUIT', 7, COLORS.orange, { depth: 4 });
+      y += 10;
+    }
+
+    if (!recruits.length) {
       makeText(this, w / 2, y + 30, 'No recruits available. Play a game to refresh the board.', 10, COLORS.muted, {
         origin: 0.5,
         depth: 4
@@ -432,23 +601,143 @@ export class CoachCareerScene extends Phaser.Scene {
       return;
     }
 
-    const rowH = 50;
-    cc.recruits.forEach((r) => {
-      addPanel(this, ix, y, innerW, rowH, { depth: 2, fill: C.panel2 });
-      makeText(this, ix + 8, y + 6, r.name, 11, COLORS.cream, { depth: 4 });
-      makeText(this, ix + 8, y + 22, `${r.pos} · ${starString(r.stars)} · OVR ${r.ovr}`, 9, COLORS.gold, { depth: 4 });
-      makeText(this, ix + 8, y + 36, `${r.archetype} · ${r.hometown}`, 8, COLORS.muted, { depth: 4 });
-      makeText(this, right - 68, y + 8, fmtMoney(r.ask), 10, COLORS.gold, { origin: 1, depth: 4 });
-      const can = cc.nilBudget >= r.ask && team.roster.length < 12;
-      makeButton(this, right - 34, y + 25, 'SIGN', () => this.signRecruit(r.id), can ? 'green' : 'dark', {
-        size: 10,
-        padX: 9,
-        padY: 6,
-        depth: 5,
-        disabled: !can
+    const cardH = 98;
+    recruits.forEach((recruit, index) => {
+      const battle = recruit.battle;
+      const selected = index === this.recruitSelection;
+      addPanel(this, ix, y, innerW, cardH, {
+        depth: 2,
+        fill: selected ? C.panel3 : C.panel2,
+        strokeColor: selected ? C.gold : C.line,
+        strokeWidth: selected ? 2 : 1
       });
-      y += rowH + 4;
+      makeText(this, ix + 8, y + 5, recruit.name, 11, COLORS.cream, { depth: 4 });
+      makeText(this, right - 8, y + 5, `${fmtMoney(recruit.ask)} NIL`, 9, COLORS.gold, { origin: 1, depth: 4 });
+      const promiseLabel = battle.startingPromise ? ' · STARTER PROMISED' : '';
+      makeText(
+        this,
+        ix + 8,
+        y + 20,
+        `${recruit.pos} · ${starString(recruit.stars)} · OVR ${recruit.ovr} · EXTRA ${fmtMoney(battle.extraOffer)}${promiseLabel}`,
+        8,
+        COLORS.muted,
+        { depth: 4 }
+      );
+
+      const meterX = ix + 88;
+      const meterW = Math.max(40, innerW - 98);
+      makeText(this, ix + 8, y + 34, `YOU ${battle.interest}%`, 8, COLORS.gold, { depth: 4 });
+      drawBar(this, meterX, y + 36, meterW, 6, battle.interest / 100, C.gold, { depth: 4 });
+      battle.rivals.forEach((rival, rivalIndex) => {
+        const program = cc.league.teams.find((candidate) => candidate.id === rival.teamId);
+        const ry = y + 48 + rivalIndex * 12;
+        makeText(this, ix + 8, ry, `${program ? program.short : 'RIVAL'} ${rival.interest}%`, 7, COLORS.cream, { depth: 4 });
+        drawBar(this, meterX, ry + 2, meterW, 5, rival.interest / 100, C.sky, { depth: 4 });
+      });
+
+      const bidCost = recruitBidCost(recruit);
+      const canBid = cc.nilBudget >= bidCost && team.roster.length < 12 && battle.interest < 100;
+      const canPromise = !battle.startingPromise && team.roster.length < 12;
+      const canCommit = canCommitRecruit(cc, recruit);
+      const buttonY = y + 85;
+      makeCoachActionButton(this, ix + innerW * 0.17, buttonY, `BID +${fmtMoney(bidCost)}`, () => this.bidRecruit(recruit.id), canBid ? 'gold' : 'dark', {
+        size: 8,
+        padX: 5,
+        padY: 4,
+        depth: 5,
+        disabled: !canBid
+      });
+      makeCoachActionButton(this, ix + innerW * 0.5, buttonY, battle.startingPromise ? 'PROMISED' : 'PROMISE', () => this.promiseRecruit(recruit.id), canPromise ? 'ghost' : 'dark', {
+        size: 8,
+        padX: 5,
+        padY: 4,
+        depth: 5,
+        disabled: !canPromise
+      });
+      makeCoachActionButton(this, ix + innerW * 0.83, buttonY, 'COMMIT', () => this.signRecruit(recruit.id), canCommit ? 'green' : 'dark', {
+        size: 9,
+        padX: 7,
+        padY: 4,
+        depth: 5,
+        disabled: !canCommit
+      });
+      y += cardH + 4;
     });
+
+    if (pages > 1) {
+      const navY = Math.min(y + 18, h - 52);
+      makeCoachActionButton(this, ix + 48, navY, '‹ PREV', () => this.setRecruitPage(page - 1, pages), 'ghost', {
+        size: 9,
+        padX: 8,
+        padY: 5,
+        depth: 5,
+        disabled: page <= 0
+      });
+      makeText(this, w / 2, navY, `${page + 1} / ${pages}`, 9, COLORS.cream, { origin: 0.5, depth: 5 });
+      makeCoachActionButton(this, right - 48, navY, 'NEXT ›', () => this.setRecruitPage(page + 1, pages), 'ghost', {
+        size: 9,
+        padX: 8,
+        padY: 5,
+        depth: 5,
+        disabled: page >= pages - 1
+      });
+    }
+  }
+
+  setRecruitPage(page, pages) {
+    this.scene.restart({ tab: 'recruit', page: Math.max(0, Math.min(page, pages - 1)), recruitSelection: 0 });
+  }
+
+  moveRecruitSelection(step) {
+    const pageCount = Math.min(4, Math.max(0, this.cc.recruits.length - this.page * 4));
+    if (!pageCount) return;
+    if (step > 0 && this.recruitSelection >= pageCount - 1 && (this.page + 1) * 4 < this.cc.recruits.length) {
+      this.scene.restart({ tab: 'recruit', page: this.page + 1, recruitSelection: 0 });
+      return;
+    }
+    if (step < 0 && this.recruitSelection <= 0 && this.page > 0) {
+      const previousCount = Math.min(4, this.cc.recruits.length - (this.page - 1) * 4);
+      this.scene.restart({ tab: 'recruit', page: this.page - 1, recruitSelection: previousCount - 1 });
+      return;
+    }
+    const next = Math.max(0, Math.min(this.recruitSelection + step, pageCount - 1));
+    if (next !== this.recruitSelection) this.scene.restart({ tab: 'recruit', page: this.page, recruitSelection: next });
+  }
+
+  recruitAction(action) {
+    const recruit = this.cc.recruits[this.page * 4 + this.recruitSelection];
+    if (!recruit) return;
+    if (action === 'bid') this.bidRecruit(recruit.id);
+    else if (action === 'promise') this.promiseRecruit(recruit.id);
+    else this.signRecruit(recruit.id);
+  }
+
+  bidRecruit(id) {
+    const save = loadSave();
+    const res = coachBidRecruit(save.coach, id);
+    saveState(save);
+    if (res.ok) {
+      unlockAudio();
+      haptic('tick');
+      sfx('coin');
+    } else {
+      sfx('miss');
+    }
+    this.scene.restart({ tab: 'recruit', page: this.page, recruitSelection: this.recruitSelection, msg: res.msg });
+  }
+
+  promiseRecruit(id) {
+    const save = loadSave();
+    const res = coachPromiseRecruit(save.coach, id);
+    saveState(save);
+    if (res.ok) {
+      unlockAudio();
+      haptic('tick');
+      sfx('click');
+    } else {
+      sfx('miss');
+    }
+    this.scene.restart({ tab: 'recruit', page: this.page, recruitSelection: this.recruitSelection, msg: res.msg });
   }
 
   signRecruit(id) {
@@ -463,7 +752,131 @@ export class CoachCareerScene extends Phaser.Scene {
     } else {
       sfx('miss');
     }
-    this.scene.restart({ tab: 'recruit', msg: res.msg });
+    this.scene.restart({ tab: 'recruit', page: this.page, recruitSelection: this.recruitSelection, msg: res.msg });
+  }
+
+  // ------------------------------------------------------------ transfer portal
+
+  buildTransferPortal(w, h) {
+    const cc = this.cc;
+    const team = userTeam(cc);
+    const { cx, x: ix, right, innerW } = contentFrame(w);
+    const offseason = cc.offseason || { transfers: [], departures: [], targetRoster: 10 };
+    const transfers = offseason.transfers || [];
+    const departures = offseason.departures || [];
+    this.portalSelection = Math.max(0, Math.min(this.portalSelection, transfers.length - 1));
+    let y = this.contentTop;
+
+    makeText(this, ix, y, `TRANSFER PORTAL · YEAR ${cc.seasonNumber}`, 11, COLORS.gold, { depth: 4 });
+    makeText(this, right, y, `NIL ${fmtMoney(cc.nilBudget)}`, 9, COLORS.cream, { origin: 1, depth: 4 });
+    y += 16;
+
+    const summaryH = departures.length ? 62 : 44;
+    addPanel(this, cx, y, contentFrame(w).cw, summaryH, { depth: 2, fill: C.panel2 });
+    makeText(this, ix + 8, y + 7, `ROSTER ${team.roster.length}/10 TARGET · ${Math.max(0, 10 - team.roster.length)} OPEN SPOTS`, 9, COLORS.cream, { depth: 4 });
+    if (departures.length) {
+      makeText(this, ix + 8, y + 25, `UNHAPPY PLAYERS LEFT: ${departures.map((player) => player.name).join(', ')}`, 8, COLORS.orange, {
+        depth: 4,
+        wrap: innerW - 16
+      });
+    } else {
+      makeText(this, ix + 8, y + 25, 'No returning players entered the portal this offseason.', 8, COLORS.muted, { depth: 4 });
+    }
+    y += summaryH + 8;
+    makeText(this, ix, y, 'AVAILABLE TRANSFERS · SIGN TO ADD THEM TO YOUR ROSTER', 9, COLORS.sky, { depth: 4 });
+    y += 16;
+    if (team.roster.length >= 12) {
+      makeText(this, ix, y, 'ROSTER FULL · RELEASE A PLAYER BEFORE SIGNING', 7, COLORS.orange, { depth: 4 });
+      y += 11;
+    }
+
+    if (!transfers.length) {
+      makeText(this, w / 2, y + 32, 'No transfers remain. Start the next season when ready.', 10, COLORS.muted, {
+        origin: 0.5,
+        depth: 4,
+        wrap: innerW
+      });
+    } else {
+      transfers.slice(0, 4).forEach((transfer, index) => {
+        const rowH = 62;
+        const selected = index === this.portalSelection;
+        addPanel(this, ix, y, innerW, rowH, {
+          depth: 2,
+          fill: selected ? C.panel3 : C.panel2,
+          strokeColor: selected ? C.gold : C.line,
+          strokeWidth: selected ? 2 : 1
+        });
+        this.add.image(ix + 24, y + 30, ensurePortrait(this, transfer.look, team.colors, team.id)).setScale(0.34).setDepth(4);
+        makeText(this, ix + 48, y + 8, transfer.name, 10, COLORS.cream, { depth: 4 });
+        makeText(this, ix + 48, y + 27, `${transfer.year} · ${transfer.pos} · ${starString(transfer.stars)} · OVR ${transfer.ovr} · FROM ${transfer.transferFrom}`, 8, COLORS.gold, {
+          depth: 4
+        });
+        makeText(this, right - 6, y + 7, fmtMoney(transfer.ask), 9, COLORS.gold, { origin: 1, depth: 4 });
+        const canSign = team.roster.length < 12 && cc.nilBudget >= transfer.ask;
+        makeCoachActionButton(this, right - 36, y + 48, 'SIGN', () => this.signTransfer(transfer.id), canSign ? 'green' : 'dark', {
+          size: 9,
+          padX: 8,
+          padY: 4,
+          depth: 5,
+          disabled: !canSign
+        });
+        y += rowH + 4;
+      });
+    }
+
+    makeCoachActionButton(this, w / 2, h - 56, 'START NEXT SEASON ›', () => this.startNextSeason(), 'green', {
+      size: 15,
+      padX: 20,
+      padY: 9,
+      depth: 6
+    });
+    makeText(
+      this,
+      w / 2,
+      h - 20,
+      IS_TOUCH ? 'SIGN TRANSFERS OR START THE SEASON' : 'ARROWS SELECT · ENTER SIGNS · SPACE STARTS THE SEASON',
+      8,
+      COLORS.muted,
+      { origin: 0.5, depth: 4 }
+    );
+  }
+
+  movePortalSelection(step) {
+    const count = Math.min(4, this.cc.offseason && this.cc.offseason.transfers ? this.cc.offseason.transfers.length : 0);
+    if (!count) return;
+    const next = Math.max(0, Math.min(this.portalSelection + step, count - 1));
+    if (next !== this.portalSelection) this.scene.restart({ tab: 'portal', portalSelection: next });
+  }
+
+  signSelectedTransfer() {
+    const transfers = this.cc.offseason && this.cc.offseason.transfers;
+    const transfer = transfers && transfers[this.portalSelection];
+    if (transfer) this.signTransfer(transfer.id);
+  }
+
+  signTransfer(id) {
+    const save = loadSave();
+    const res = coachSignTransfer(save.coach, id);
+    saveState(save);
+    if (res.ok) {
+      unlockAudio();
+      haptic('swish');
+      sfx('coin');
+    } else {
+      sfx('miss');
+    }
+    this.scene.restart({ tab: 'portal', portalSelection: this.portalSelection, msg: res.msg });
+  }
+
+  startNextSeason() {
+    const save = loadSave();
+    const cc = save.coach;
+    if (!coachStartNextSeason(cc)) return;
+    saveState(save);
+    unlockAudio();
+    haptic('tick');
+    sfx('whistle');
+    this.scene.restart({ tab: 'season', msg: 'New season ready.' });
   }
 
   // ------------------------------------------------------------ train
@@ -529,6 +942,129 @@ export class CoachCareerScene extends Phaser.Scene {
       sfx('miss');
     }
     this.scene.restart({ tab: 'train', msg: res.msg });
+  }
+
+  // ------------------------------------------------------------ facilities
+
+  buildFacilities(w, h) {
+    const { cx, x: ix, innerW } = contentFrame(w);
+    const panelW = contentFrame(w).cw;
+    this.facilitySelection = Math.max(0, Math.min(this.facilitySelection, FACILITIES.length - 1));
+    let y = this.contentTop;
+
+    addPanel(this, cx, y, panelW, 44, { depth: 2, fill: C.panel2 });
+    makeText(this, ix + 8, y + 7, 'PROGRAM FACILITIES · NIL-FUNDED UPGRADES', 9, COLORS.gold, { depth: 4 });
+    makeText(this, ix + 8, y + 24, 'Bonuses are permanent and carry into every future season.', 8, COLORS.cream, {
+      depth: 4,
+      wrap: innerW - 16
+    });
+    y += 52;
+
+    const gap = 8;
+    const columns = innerW >= 760 ? 4 : 2;
+    this.facilityColumns = columns;
+    const cardW = (innerW - gap * (columns - 1)) / columns;
+    const cardH = 126;
+    FACILITIES.forEach((facility, index) => {
+      const col = index % columns;
+      const row = Math.floor(index / columns);
+      const x = ix + col * (cardW + gap);
+      const cardY = y + row * (cardH + gap);
+      const level = this.cc.facilities[facility.key] || 0;
+      const selected = index === this.facilitySelection;
+      const cost = facilityUpgradeCost(facility.key, level);
+      const canUpgrade = level < FACILITY_LEVEL_CAP && this.cc.nilBudget >= cost;
+      const panel = addPanel(this, x, cardY, cardW, cardH, {
+        depth: 2,
+        fill: selected ? C.panel3 : C.panel2,
+        strokeColor: selected ? C.gold : C.line,
+        strokeWidth: selected ? 2 : 1
+      });
+      panel.setInteractive({ useHandCursor: true });
+      panel.on('pointerdown', () => this.selectFacility(index));
+
+      makeText(this, x + 9, cardY + 7, facility.label, 8, COLORS.cream, { depth: 4 });
+      makeText(this, x + cardW - 9, cardY + 7, `LV ${level}/${FACILITY_LEVEL_CAP}`, 8, COLORS.gold, {
+        originX: 1,
+        originY: 0,
+        depth: 4
+      });
+      drawBar(this, x + 9, cardY + 25, cardW - 18, 6, level / FACILITY_LEVEL_CAP, C.orange, { depth: 4 });
+      const focusText = makeText(this, x + 9, cardY + 38, facility.focus, 8, COLORS.sky, {
+        depth: 4,
+        wrap: cardW - 18
+      });
+      const bonusValue = (level || 1) * facility.bonusPerLevel;
+      const bonusUnit = bonusValue === 1 ? facility.bonusUnit : facility.bonusUnit.replace(' POINT / PLAYER', ' POINTS / PLAYER');
+      const bonusText = `${level > 0 ? 'ACTIVE' : 'NEXT LVL'} · +${bonusValue} ${bonusUnit}`;
+      const bonusY = Math.max(cardY + 59, cardY + 38 + focusText.height + 4);
+      makeText(this, x + 9, bonusY, bonusText, 8, COLORS.cream, {
+        depth: 4,
+        wrap: cardW - 18
+      });
+
+      const buttonLabel = level >= FACILITY_LEVEL_CAP ? 'MAX LEVEL' : `UPGRADE · ${fmtMoney(cost)}`;
+      makeCoachActionButton(
+        this,
+        x + cardW / 2,
+        cardY + 106,
+        buttonLabel,
+        () => this.upgradeFacility(facility.key, index),
+        canUpgrade ? 'green' : 'dark',
+        { size: 8, padX: 7, padY: 4, depth: 5, disabled: !canUpgrade }
+      );
+    });
+
+    const hint = makeText(
+      this,
+      w / 2,
+      h - 64,
+      IS_TOUCH ? 'TAP A FACILITY TO SELECT · UPGRADE WITH NIL' : 'ARROWS SELECT · ENTER / U UPGRADE · F FACILITIES',
+      8,
+      COLORS.cream,
+      { origin: 0.5, depth: 4 }
+    );
+    this.add
+      .rectangle(w / 2, h - 64, hint.width + 18, hint.height + 8, C.panel, 0.9)
+      .setDepth(3)
+      .setStrokeStyle(1, C.line, 0.9);
+  }
+
+  selectFacility(index) {
+    if (index === this.facilitySelection) return;
+    unlockAudio();
+    haptic('tick');
+    sfx('click');
+    this.scene.restart({ tab: 'facilities', facilitySelection: index });
+  }
+
+  moveFacilitySelection(step) {
+    const next = Math.max(0, Math.min(this.facilitySelection + step, FACILITIES.length - 1));
+    if (next !== this.facilitySelection) this.selectFacility(next);
+  }
+
+  upgradeSelectedFacility() {
+    const facility = FACILITIES[this.facilitySelection];
+    if (facility) this.upgradeFacility(facility.key);
+  }
+
+  upgradeFacility(key, selection = this.facilitySelection) {
+    const save = loadSave();
+    const cc = save.coach;
+    if (!cc) {
+      this.scene.start('Menu');
+      return;
+    }
+    const res = coachUpgradeFacility(cc, key);
+    saveState(save);
+    if (res.ok) {
+      unlockAudio();
+      haptic('tick');
+      sfx('coin');
+    } else {
+      sfx('miss');
+    }
+    this.scene.restart({ tab: 'facilities', facilitySelection: selection, msg: res.msg });
   }
 
   // ------------------------------------------------------------ tactics
@@ -650,25 +1186,53 @@ export class CoachCareerScene extends Phaser.Scene {
       return;
     }
 
+    if (cc.phase === 'offseason') {
+      addPanel(this, cx, y, panelW, 112, { depth: 2 });
+      makeText(this, w / 2, y + 18, 'OFFSEASON · TRANSFER PORTAL OPEN', 13, COLORS.gold, { origin: 0.5, depth: 4 });
+      makeText(this, w / 2, y + 44, `ROSTER ${team.roster.length}/10 · ${cc.offseason && cc.offseason.transfers ? cc.offseason.transfers.length : 0} TRANSFERS AVAILABLE`, 9, COLORS.cream, {
+        origin: 0.5,
+        depth: 4
+      });
+      makeCoachActionButton(this, w / 2, y + 82, 'OPEN TRANSFER PORTAL ›', () => this.switchTab('portal'), 'green', {
+        size: 13,
+        padX: 16,
+        padY: 8,
+        depth: 6
+      });
+      return;
+    }
+
     // Tournament phase
     const t = cc.tournament;
     if (!t) return;
     const champ = t.champion;
-    addPanel(this, cx, y, panelW, 84, { depth: 2 });
+    const tournamentPanel = {
+      depth: 2,
+      fill: 0x15112b,
+      accentColor: TOURNAMENT_PALETTE.gold,
+      strokeColor: TOURNAMENT_PALETTE.wallLight
+    };
+    addPanel(this, cx, y, panelW, 84, tournamentPanel);
 
     let userAlive = false;
     let round = null;
     let seeded = false;
+    let eliminationRound = null;
     if (!champ) {
       round = t.rounds[Math.min(t.round, t.rounds.length - 1)];
       userAlive = round.matchups.some((m) => m.a === cc.teamId || m.b === cc.teamId);
       seeded = t.seeds.includes(cc.teamId);
+      if (seeded && !userAlive) {
+        eliminationRound = t.rounds.find((entry) =>
+          entry.matchups.some((m) => (m.a === cc.teamId || m.b === cc.teamId) && m.winner && m.winner !== cc.teamId)
+        );
+      }
     }
 
     if (champ) {
-      makeText(this, w / 2, y + 12, 'DIVISION CHAMPIONS', 17, COLORS.gold, { origin: 0.5, depth: 4 });
+      makeText(this, w / 2, y + 12, 'DIVISION CHAMPIONS', 17, TOURNAMENT_COLORS[1], { origin: 0.5, depth: 4 });
       makeText(this, w / 2, y + 38, `${team.name} CUT DOWN THE NETS!`, 11, COLORS.cream, { origin: 0.5, depth: 4 });
-      makeText(this, w / 2, y + 58, `FINAL RECORD ${cc.record.w}-${cc.record.l} · NIL +${fmtMoney(DIVISION_INFO[cc.division].champBonus)}`, 9, COLORS.gold, {
+      makeText(this, w / 2, y + 58, `FINAL RECORD ${cc.record.w}-${cc.record.l} · NIL +${fmtMoney(DIVISION_INFO[cc.division].champBonus)}`, 9, TOURNAMENT_COLORS[1], {
         origin: 0.5,
         depth: 4
       });
@@ -676,7 +1240,7 @@ export class CoachCareerScene extends Phaser.Scene {
       const m = round.matchups.find((x) => x.a === cc.teamId || x.b === cc.teamId);
       const oppId = m.a === cc.teamId ? m.b : m.a;
       const opp = cc.league.teams.find((x) => x.id === oppId);
-      makeText(this, ix, y + 10, round.name, 11, COLORS.gold, { depth: 4 });
+      makeText(this, ix, y + 10, round.name, 11, TOURNAMENT_COLORS[1], { depth: 4 });
       makeText(this, ix, y + 28, `${team.short} vs ${opp ? opp.name : 'TBD'}`, 13, COLORS.cream, { depth: 4 });
       makeText(
         this,
@@ -687,9 +1251,12 @@ export class CoachCareerScene extends Phaser.Scene {
         COLORS.muted,
         { depth: 4 }
       );
-      makeText(this, ix, y + 64, 'WIN OR GO HOME', 8, COLORS.sky, { depth: 4 });
+      makeText(this, ix, y + 64, 'WIN OR GO HOME', 8, TOURNAMENT_COLORS[1], { depth: 4 });
     } else {
-      makeText(this, ix, y + 10, `${round.name} · ${seeded ? 'ELIMINATED' : 'MISSED TOURNAMENT'}`, 12, COLORS.gold, { depth: 4 });
+      const tournamentStatus = seeded
+        ? `ELIMINATED IN THE ${eliminationRound ? eliminationRound.name.toUpperCase() : 'TOURNAMENT'}`
+        : 'MISSED THE TOP EIGHT';
+      makeText(this, ix, y + 10, tournamentStatus, 11, TOURNAMENT_COLORS[1], { depth: 4, wrap: innerW });
       makeText(
         this,
         ix,
@@ -709,25 +1276,25 @@ export class CoachCareerScene extends Phaser.Scene {
 
     // Bracket
     const bracketH = 196;
-    addPanel(this, cx, y, panelW, bracketH, { depth: 2 });
-    makeText(this, ix, y + 8, 'DIVISION CHAMPIONSHIP BRACKET', 10, COLORS.gold, { depth: 4 });
+    addPanel(this, cx, y, panelW, bracketH, tournamentPanel);
+    makeText(this, ix, y + 8, 'DIVISION CHAMPIONSHIP BRACKET', 10, TOURNAMENT_COLORS[1], { depth: 4 });
     let by = y + 26;
     const shortOf = (id) => {
       const x = cc.league.teams.find((z) => z.id === id);
       return x ? x.short : 'TBD';
     };
     t.rounds.forEach((rd) => {
-      makeText(this, ix, by, rd.name, 8, COLORS.sky, { depth: 4 });
+      makeText(this, ix, by, rd.name, 8, TOURNAMENT_COLORS[1], { depth: 4 });
       by += 12;
       rd.matchups.forEach((m) => {
         if (by > y + bracketH - 12) return;
         const a = m.a ? shortOf(m.a) : 'TBD';
         const b = m.b ? shortOf(m.b) : 'TBD';
-        const scoreA = m.a && m.winner ? String(m.scoreA) : '-';
-        const scoreB = m.b && m.winner ? String(m.scoreB) : '-';
+        const scoreA = m.a && m.winner ? String(m.scoreA) : 'TBD';
+        const scoreB = m.b && m.winner ? String(m.scoreB) : 'TBD';
         const line = `${m.a && m.winner === m.a ? '>' : ' '} ${a} ${scoreA}   ${b} ${scoreB} ${m.b && m.winner === m.b ? '<' : ''}`;
         const involves = m.a === cc.teamId || m.b === cc.teamId;
-        makeText(this, ix + 8, by, line, 9, involves ? COLORS.gold : COLORS.cream, { depth: 4 });
+        makeText(this, ix + 8, by, line, 9, involves ? TOURNAMENT_COLORS[1] : COLORS.cream, { depth: 4 });
         by += 13;
       });
       by += 4;
@@ -749,7 +1316,7 @@ export class CoachCareerScene extends Phaser.Scene {
         depth: 6
       });
     } else {
-      makeButton(this, w / 2, btnY, 'SIMULATE NEXT ROUND ›', () => this.seasonAction(), 'orange', {
+      makeButton(this, w / 2, btnY, 'SIMULATE NEXT ROUND ›', () => this.seasonAction(), 'green', {
         size: 16,
         padX: 20,
         padY: 11,
@@ -786,7 +1353,8 @@ export class CoachCareerScene extends Phaser.Scene {
     unlockAudio();
     haptic('tick');
     sfx('whistle');
-    this.scene.start('Result', res);
+    if (save.settings.matchHighlights) this.scene.start('Highlights', { result: res });
+    else this.scene.start('Result', res);
   }
 
   playTournament() {
@@ -798,7 +1366,8 @@ export class CoachCareerScene extends Phaser.Scene {
       unlockAudio();
       haptic('tick');
       sfx('whistle');
-      this.scene.start('Result', res);
+      if (save.settings.matchHighlights) this.scene.start('Highlights', { result: res });
+      else this.scene.start('Result', res);
     } else {
       this.scene.restart({ tab: 'season' });
     }
@@ -807,7 +1376,7 @@ export class CoachCareerScene extends Phaser.Scene {
   simRound() {
     const save = loadSave();
     const cc = save.coach;
-    coachSimTournamentRound(cc);
+    coachSimTournamentRound(save, cc);
     saveState(save);
     unlockAudio();
     haptic('tick');
@@ -823,7 +1392,7 @@ export class CoachCareerScene extends Phaser.Scene {
     unlockAudio();
     haptic('swish');
     sfx('whistle');
-    this.scene.restart({ tab: 'season' });
+    this.scene.start('Awards', { mode: 'coach' });
   }
 
   dismissRecap() {
@@ -836,7 +1405,7 @@ export class CoachCareerScene extends Phaser.Scene {
     unlockAudio();
     haptic('tick');
     sfx('click');
-    this.scene.restart({ tab: 'season' });
+    this.scene.restart({ tab: save.coach && save.coach.phase === 'offseason' ? 'portal' : 'season' });
   }
 
   dismissFresh() {
@@ -923,10 +1492,12 @@ export class CoachCareerScene extends Phaser.Scene {
     }
     lines.push('');
     lines.push(`NEW NIL BUDGET: ${fmtMoney(r.nilBudget)}`);
+    if (r.departures && r.departures.length) lines.push(`PORTAL DEPARTURES: ${r.departures.map((player) => player.name).join(', ')}`);
+    lines.push(`TRANSFER PORTAL: ${r.portalCount || 0} players available`);
     addModal(this, {
       title: 'SEASON COMPLETE',
       body: lines.join('\n'),
-      buttonLabel: 'START NEXT SEASON ›',
+      buttonLabel: 'OPEN TRANSFER PORTAL ›',
       onButton: () => this.dismissRecap(),
       w,
       h

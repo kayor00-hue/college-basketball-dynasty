@@ -1,6 +1,11 @@
 // Shared look and small interface helpers used by every scene.
 
-export const FONT = '"Courier New", Courier, monospace';
+export const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+export const RENDER_SCALE =
+  typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+    ? Math.min(3, Math.max(1, window.devicePixelRatio))
+    : 1;
+export const TEXT_RESOLUTION = RENDER_SCALE;
 
 // Decided once: a device with a coarse pointer gets touch wording, a computer
 // gets keyboard wording.
@@ -78,7 +83,8 @@ export function contrastText(hex) {
 export function makeText(scene, x, y, text, size = 14, color = COLORS.cream, opts = {}) {
   const style = {
     fontFamily: FONT,
-    fontSize: `${size}px`,
+    resolution: TEXT_RESOLUTION,
+    fontSize: `${IS_TOUCH ? Math.max(9, size) : size}px`,
     fontStyle: opts.regular ? 'normal' : 'bold',
     color,
     align: opts.align || 'left'
@@ -91,7 +97,13 @@ export function makeText(scene, x, y, text, size = 14, color = COLORS.cream, opt
     style.wordWrap = { width: opts.wrap, useAdvancedWrap: true };
   }
   const t = scene.add.text(x, y, text, style);
-  if (opts.origin !== undefined) t.setOrigin(opts.origin);
+  if (opts.originX !== undefined || opts.originY !== undefined) {
+    const fallbackOrigin = opts.origin !== undefined ? opts.origin : opts.center ? 0.5 : 0;
+    t.setOrigin(
+      opts.originX !== undefined ? opts.originX : fallbackOrigin,
+      opts.originY !== undefined ? opts.originY : fallbackOrigin
+    );
+  } else if (opts.origin !== undefined) t.setOrigin(opts.origin);
   else if (opts.center) t.setOrigin(0.5);
   if (opts.depth !== undefined) t.setDepth(opts.depth);
   if (opts.lineSpacing !== undefined) t.setLineSpacing(opts.lineSpacing);
@@ -99,44 +111,48 @@ export function makeText(scene, x, y, text, size = 14, color = COLORS.cream, opt
 }
 
 const BUTTON_STYLES = {
-  green: { bg: '#236b43', color: '#f5f7fb' },
-  light: { bg: '#e9eef7', color: COLORS.ink },
-  dark: { bg: '#172747', color: '#a3b3cc' },
-  orange: { bg: '#d95f18', color: '#fff7e8' },
-  red: { bg: '#a93340', color: '#fff7e8' },
-  gold: { bg: '#ffc94a', color: COLORS.ink },
-  navy: { bg: '#0b1730', color: COLORS.cream },
-  ghost: { bg: '#14264a', color: COLORS.cream }
+  green: { bg: '#236b43', color: '#f5f7fb', edge: 0x6bc987, shade: 0x123d2a },
+  light: { bg: '#e9eef7', color: COLORS.ink, edge: 0xffffff, shade: 0xa3b3cc },
+  dark: { bg: '#172747', color: '#a3b3cc', edge: 0x385584, shade: 0x081127 },
+  orange: { bg: '#d95f18', color: '#fff7e8', edge: 0xffae66, shade: 0x84370f },
+  red: { bg: '#a93340', color: '#fff7e8', edge: 0xef8288, shade: 0x571d2a },
+  gold: { bg: '#ffc94a', color: COLORS.ink, edge: 0xffedaa, shade: 0xb96e31 },
+  navy: { bg: '#0b1730', color: COLORS.cream, edge: 0x385584, shade: 0x030814 },
+  ghost: { bg: '#14264a', color: COLORS.cream, edge: 0x5273a5, shade: 0x081127 }
 };
 
-/// A chunky text button: tap, click and key all reach the same handler.
+// Text stays the interactive object so touch, mouse and keyboard-driven scene actions agree.
 export function makeButton(scene, x, y, label, onClick, variant = 'green', opts = {}) {
   const s = BUTTON_STYLES[variant] || BUTTON_STYLES.green;
-  const size = opts.size || 17;
+  const size = Math.max(IS_TOUCH ? 10 : 1, opts.size || 17);
+  const padX = opts.padX !== undefined ? opts.padX : 16;
+  const padY = opts.padY !== undefined ? opts.padY : 10;
   const btn = scene.add
     .text(x, y, label, {
       fontFamily: FONT,
+      resolution: TEXT_RESOLUTION,
       fontSize: `${size}px`,
       fontStyle: 'bold',
       color: s.color,
       backgroundColor: s.bg,
-      padding: { x: opts.padX !== undefined ? opts.padX : 16, y: opts.padY !== undefined ? opts.padY : 10 },
-      align: 'center'
+      padding: { x: padX, y: padY },
+      align: 'center',
+      shadow: { offsetX: 0, offsetY: 2, color: '#030814', blur: 0, stroke: false, fill: true }
     })
     .setOrigin(opts.originX !== undefined ? opts.originX : 0.5, opts.originY !== undefined ? opts.originY : 0.5)
     .setDepth(opts.depth !== undefined ? opts.depth : 10);
 
   if (opts.width) {
-    btn.setFixedSize(opts.width, opts.height || size + (opts.padY !== undefined ? opts.padY : 10) * 2);
+    btn.setFixedSize(opts.width, opts.height || size + padY * 2);
     btn.setAlign('center');
   }
   if (opts.disabled) {
-    btn.setAlpha(0.38);
+    btn.setAlpha(0.42);
     return btn;
   }
   btn.setInteractive({ useHandCursor: true });
   btn.on('pointerdown', () => onClick());
-  btn.on('pointerover', () => btn.setAlpha(0.85));
+  btn.on('pointerover', () => btn.setAlpha(0.88));
   btn.on('pointerout', () => btn.setAlpha(1));
   return btn;
 }
@@ -144,7 +160,7 @@ export function makeButton(scene, x, y, label, onClick, variant = 'green', opts 
 export function addPanel(scene, x, y, w, h, opts = {}) {
   const depth = opts.depth !== undefined ? opts.depth : 1;
   scene.add
-    .rectangle(x + 4, y + 5, w, h, 0x030814, 0.82)
+    .rectangle(x + 4, y + 5, w, h, 0x030814, 0.88)
     .setOrigin(0, 0)
     .setDepth(Math.max(0, depth - 0.2));
   const rect = scene.add
@@ -155,12 +171,19 @@ export function addPanel(scene, x, y, w, h, opts = {}) {
     rect.setStrokeStyle(opts.strokeWidth || 2, opts.strokeColor !== undefined ? opts.strokeColor : C.line, 1);
   }
   const trim = scene.add.graphics().setDepth(depth + 0.05);
-  trim.fillStyle(opts.accentColor !== undefined ? opts.accentColor : C.gold, 0.9);
-  trim.fillRect(x + 2, y + 2, Math.min(42, Math.max(8, w - 4)), 3);
-  trim.fillStyle(0xffffff, 0.14);
-  trim.fillRect(x + 4, y + 7, Math.max(0, w - 8), 1);
-  trim.fillStyle(C.deep, 0.58);
-  trim.fillRect(x + 3, y + h - 4, Math.max(0, w - 6), 2);
+  const accent = opts.accentColor !== undefined ? opts.accentColor : C.gold;
+  trim.fillStyle(accent, 0.92);
+  trim.fillRect(x + 2, y + 2, Math.min(68, Math.max(8, w - 4)), 3);
+  trim.fillRect(x + 2, y + 7, 2, Math.max(0, h - 15));
+  trim.fillStyle(0xffffff, 0.16);
+  trim.fillRect(x + 7, y + 7, Math.max(0, w - 14), 1);
+  trim.fillStyle(C.deep, 0.68);
+  trim.fillRect(x + 4, y + h - 5, Math.max(0, w - 8), 2);
+  trim.fillRect(x + 2, y + 2, 4, 4);
+  trim.fillRect(x + w - 6, y + 2, 4, 4);
+  trim.fillStyle(accent, 0.92);
+  trim.fillRect(x + 3, y + 3, 2, 2);
+  trim.fillRect(x + w - 5, y + 3, 2, 2);
   return rect;
 }
 
@@ -194,16 +217,17 @@ export function contentFrame(w) {
 /// zooming the camera out on short or narrow screens. Returns logical size.
 export function setupViewport(scene) {
   const gs = scene.scale.gameSize;
+  const width = gs.width / RENDER_SCALE;
+  const height = gs.height / RENDER_SCALE;
   scene.cameras.resize(gs.width, gs.height);
-  const zoom = Math.min(1, gs.height / 650, gs.width / 350);
+  const zoom = Math.min(1, height / 650, width / 350);
   const cam = scene.cameras.main;
-  cam.setZoom(zoom);
-  if (zoom < 1) {
-    cam.setScroll((gs.width / 2) * (1 / zoom - 1), (gs.height / 2) * (1 / zoom - 1));
-  } else {
-    cam.setScroll(0, 0);
-  }
-  return { w: gs.width / zoom, h: gs.height / zoom, zoom };
+  cam.setZoom(zoom * RENDER_SCALE);
+  cam.setScroll(
+    (width / 2) * (1 / zoom - RENDER_SCALE),
+    (height / 2) * (1 / zoom - RENDER_SCALE)
+  );
+  return { w: width / zoom, h: height / zoom, zoom };
 }
 
 export function addTopBar(scene, w, title, opts = {}) {
@@ -233,7 +257,7 @@ export function layoutTopBar(tb, w) {
 }
 
 /// A grid of tab buttons, up to four per row. Returns the height used.
-export function buildTabs(scene, tabs, active, y, w, onSelect, depth = 12) {
+export function buildTabs(scene, tabs, active, y, w, onSelect, depth = 12, accentColor = C.orange) {
   const { cx, cw } = contentFrame(w);
   const perRow = cw >= 860 ? Math.min(7, tabs.length) : 4;
   const gap = 6;
@@ -250,7 +274,7 @@ export function buildTabs(scene, tabs, active, y, w, onSelect, depth = 12) {
       .setOrigin(0, 0)
       .setDepth(depth - 0.2);
     const rect = scene.add
-      .rectangle(x, ty, btnW, btnH, isActive ? C.orange : C.panel2, 1)
+      .rectangle(x, ty, btnW, btnH, isActive ? accentColor : C.panel2, 1)
       .setOrigin(0, 0)
       .setDepth(depth)
       .setStrokeStyle(2, isActive ? C.gold : C.line, 1);
@@ -263,7 +287,8 @@ export function buildTabs(scene, tabs, active, y, w, onSelect, depth = 12) {
     }
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', () => onSelect(tab.key));
-    makeText(scene, x + btnW / 2, ty + btnH / 2, tab.label, cw >= 860 ? 10 : 11, isActive ? COLORS.ink : COLORS.cream, {
+    const activeHex = `#${accentColor.toString(16).padStart(6, '0')}`;
+    makeText(scene, x + btnW / 2, ty + btnH / 2, tab.label, cw >= 860 ? 10 : 11, isActive ? contrastText(activeHex) : COLORS.cream, {
       origin: 0.5,
       depth: depth + 1
     });

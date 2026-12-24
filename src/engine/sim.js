@@ -290,10 +290,11 @@ export function buildTournament(league) {
 
 export function playTournamentRound(league, t, userId, rng, opts = {}) {
   if (!t || t.champion || t.round >= t.rounds.length) {
-    return { featured: null, roundName: 'COMPLETE', champion: t ? t.champion : null };
+    return { featured: null, roundName: 'COMPLETE', champion: t ? t.champion : null, games: [] };
   }
   const round = t.rounds[t.round];
   let featured = null;
+  const games = [];
 
   for (const m of round.matchups) {
     if (!m.a || !m.b) continue;
@@ -310,6 +311,7 @@ export function playTournamentRound(league, t, userId, rng, opts = {}) {
     }
     const g = simulateGame(league, m.a, m.b, rng, gameOpts);
     if (!g) continue;
+    games.push(g);
     m.scoreA = g.homeScore;
     m.scoreB = g.awayScore;
     m.winner = g.homeScore > g.awayScore ? m.a : m.b;
@@ -333,15 +335,18 @@ export function playTournamentRound(league, t, userId, rng, opts = {}) {
 
   const roundName = round.name;
   t.round += 1;
-  return { featured, roundName, champion: t.champion };
+  return { featured, roundName, champion: t.champion, games };
 }
 
 export function simulateTournamentToEnd(league, t, rng) {
   let guard = 0;
+  const games = [];
   while (t && !t.champion && t.round < t.rounds.length && guard < 6) {
-    playTournamentRound(league, t, null, rng, {});
+    const result = playTournamentRound(league, t, null, rng, {});
+    games.push(...result.games);
     guard += 1;
   }
+  return games;
 }
 
 export { POSITIONS };

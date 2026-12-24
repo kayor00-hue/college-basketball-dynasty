@@ -40,90 +40,123 @@ function px(g, x, y, w, h, color) {
   g.fillRect(x * 4, y * 4, w * 4, h * 4);
 }
 
-function portraitCanvas(look, colors) {
+function portraitCanvas(look = {}, colors = []) {
+  const cell = 4;
   const c = document.createElement('canvas');
-  c.width = 96;
-  c.height = 112;
+  c.width = 28 * cell;
+  c.height = 36 * cell;
   const g = c.getContext('2d');
-  const skin = SKINS[look.skin % SKINS.length] || SKINS[0];
-  const hairColor = look.skin === 3 ? '#120c08' : '#241509';
-  const primary = colors[0] || '#e8792b';
+  const skinIndex = Math.abs(look.skin || 0) % SKINS.length;
+  const skin = SKINS[skinIndex];
+  const skinLight = ['#ffe4bf', '#f4cfaa', '#e6b27b', '#d89b67', '#c98550', '#9b6a43'][skinIndex];
+  const skinShade = ['#d4a67c', '#bf8757', '#9b5e35', '#804a2a', '#623b22', '#42291a'][skinIndex];
+  const hairColors = ['#17131a', '#332116', '#4a3020', '#6a452b', '#9b7146'];
+  const style = Math.abs(look.hair || 0) % 5;
+  const seed = Math.abs(look.num || 23);
+  const hairColor = hairColors[(seed + style * 2) % hairColors.length];
+  const outline = '#10131c';
+  const primary = colors[0] || '#d95f18';
   const secondary = colors[1] || '#f3e3c8';
-  const style = look.hair % 5;
+  const jerseyShadow = '#14243c';
+  const block = (x, y, w, h, color) => px(g, x, y, w, h, color);
 
-  // hair
+  // Shoulders and jersey silhouette, built as broad, readable pixel clusters.
+  block(4, 21, 20, 13, outline);
+  block(5, 22, 18, 11, jerseyShadow);
+  block(6, 22, 16, 11, primary);
+  block(4, 24, 3, 8, primary);
+  block(21, 24, 3, 8, primary);
+  block(7, 22, 2, 10, secondary);
+  block(19, 22, 2, 10, secondary);
+  block(9, 22, 10, 2, secondary);
+  block(9, 31, 10, 2, secondary);
+  block(12, 23, 4, 2, jerseyShadow);
+  block(13, 25, 2, 6, secondary);
+  block(5, 31, 18, 3, jerseyShadow);
+
+  // Neck and ears sit inside the dark one-pixel outline.
+  block(11, 17, 6, 6, outline);
+  block(12, 18, 4, 5, skinShade);
+  block(12, 18, 2, 3, skin);
+  block(9, 10, 2, 5, outline);
+  block(18, 10, 2, 5, outline);
+  block(10, 10, 9, 9, outline);
+  block(11, 8, 7, 11, skinShade);
+  block(10, 10, 1, 5, skinShade);
+  block(18, 10, 1, 5, skinShade);
+  block(11, 9, 7, 9, skin);
+  block(11, 9, 3, 3, skinLight);
+  block(11, 13, 2, 3, skinLight);
+  block(17, 13, 1, 3, skinShade);
+
+  // Haircuts have different silhouettes rather than a recolored identical head.
   if (style === 0) {
-    px(g, 8, 1, 8, 2, hairColor);
-    px(g, 7, 3, 2, 2, hairColor);
-    px(g, 15, 3, 2, 2, hairColor);
+    block(10, 7, 9, 3, outline);
+    block(11, 7, 7, 2, hairColor);
+    block(10, 9, 1, 3, hairColor);
+    block(18, 9, 1, 2, hairColor);
   } else if (style === 1) {
-    px(g, 7, 0, 10, 4, hairColor);
-    px(g, 7, 4, 1, 2, hairColor);
-    px(g, 16, 4, 1, 2, hairColor);
+    block(10, 5, 10, 5, outline);
+    block(11, 6, 8, 3, hairColor);
+    block(10, 9, 1, 2, hairColor);
+    block(19, 9, 1, 2, hairColor);
   } else if (style === 2) {
-    px(g, 8, 0, 8, 1, hairColor);
-    px(g, 6, 1, 12, 3, hairColor);
-    px(g, 6, 3, 2, 3, hairColor);
-    px(g, 16, 3, 2, 3, hairColor);
-  } else if (style === 4) {
-    px(g, 8, 1, 8, 2, hairColor);
-    px(g, 6, 3, 2, 9, hairColor);
-    px(g, 16, 3, 2, 9, hairColor);
+    block(9, 7, 12, 4, outline);
+    block(10, 6, 3, 3, hairColor);
+    block(14, 5, 3, 4, hairColor);
+    block(18, 6, 3, 3, hairColor);
+    block(9, 9, 2, 3, hairColor);
+    block(19, 9, 2, 3, hairColor);
+  } else if (style === 3) {
+    block(10, 8, 9, 2, outline);
+    block(11, 8, 7, 1, hairColor);
+    block(10, 10, 1, 2, hairColor);
+    block(18, 10, 1, 2, hairColor);
+    block(10, 11, 9, 2, secondary);
+    block(11, 11, 7, 1, primary);
+  } else {
+    block(10, 7, 9, 3, outline);
+    block(11, 7, 7, 2, hairColor);
+    block(10, 9, 1, 9, hairColor);
+    block(18, 9, 1, 9, hairColor);
+    block(9, 14, 2, 4, outline);
+    block(18, 14, 2, 4, outline);
   }
 
-  // head
-  px(g, 8, 3, 8, 7, skin);
-  px(g, 7, 5, 1, 3, skin);
-  px(g, 16, 5, 1, 3, skin);
-
-  if (style === 3) {
-    px(g, 7, 4, 10, 1, secondary);
+  // Facial features: brows, eyes with highlights, nose, smile and seeded detail.
+  block(12, 12, 2, 1, hairColor);
+  block(16, 12, 2, 1, hairColor);
+  block(12, 13, 1, 1, '#f8f2e8');
+  block(16, 13, 1, 1, '#f8f2e8');
+  block(13, 13, 1, 1, outline);
+  block(17, 13, 1, 1, outline);
+  block(14, 14, 2, 2, skinLight);
+  block(14, 16, 3, 1, skinShade);
+  if (seed % 3 === 0) {
+    block(13, 17, 4, 1, hairColor);
+    block(14, 16, 2, 2, hairColor);
+  } else if (seed % 3 === 1) {
+    block(12, 16, 1, 1, skinShade);
+    block(17, 16, 1, 1, skinShade);
   }
-  if (style !== 1) {
-    px(g, 8, 2, 8, 1, hairColor);
-  }
+  block(8, 12, 2, 3, skin);
+  block(19, 12, 2, 3, skinShade);
+  block(9, 12, 1, 2, skinLight);
 
-  // face
-  px(g, 9, 5, 2, 1, hairColor);
-  px(g, 13, 5, 2, 1, hairColor);
-  px(g, 10, 6, 1, 1, '#161616');
-  px(g, 13, 6, 1, 1, '#161616');
-  px(g, 11, 8, 2, 1, '#5e3b20');
-
-  // neck
-  px(g, 10, 10, 4, 2, skin);
-
-  // arms
-  px(g, 4, 13, 2, 6, skin);
-  px(g, 18, 13, 2, 6, skin);
-
-  // jersey
-  px(g, 6, 12, 12, 9, primary);
-  px(g, 5, 12, 1, 3, primary);
-  px(g, 18, 12, 1, 3, primary);
-  px(g, 6, 12, 1, 9, secondary);
-  px(g, 17, 12, 1, 9, secondary);
-  px(g, 6, 20, 12, 1, secondary);
-
-  // number on chest
+  // Team-color trim and a crisp jersey number personalize every portrait.
+  block(8, 23, 2, 2, '#fff0ce');
+  block(18, 23, 2, 2, '#fff0ce');
+  block(10, 25, 2, 1, secondary);
+  block(16, 25, 2, 1, secondary);
   g.fillStyle = contrastText(primary);
-  g.font = 'bold 17px "Courier New", monospace';
+  g.font = 'bold 19px Arial, Helvetica, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText(String(look.num !== undefined ? look.num : 23), 48, 66);
-
-  // shorts
-  px(g, 6, 21, 12, 3, secondary);
-  px(g, 6, 21, 12, 1, primary);
-
-  // legs and shoes
-  px(g, 7, 24, 3, 2, skin);
-  px(g, 14, 24, 3, 2, skin);
-  px(g, 6, 26, 4, 2, '#161616');
-  px(g, 14, 26, 4, 2, '#161616');
-  px(g, 6, 27, 4, 1, '#f5f5f5');
-  px(g, 14, 27, 4, 1, '#f5f5f5');
-
+  g.fillText(String(seed), 56, 111, 40);
+  block(6, 33, 7, 2, outline);
+  block(15, 33, 7, 2, outline);
+  block(7, 33, 5, 1, secondary);
+  block(16, 33, 5, 1, secondary);
   return c;
 }
 
@@ -202,7 +235,7 @@ export function ensureBadge(scene, team) {
   g.fillStyle = c2;
   g.fillRect(12, 29, 40, 12);
   g.fillStyle = contrastText(c2);
-  g.font = 'bold 15px "Courier New", monospace';
+  g.font = 'bold 15px Arial, Helvetica, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText(team.short, 32, 35, 36);
@@ -256,89 +289,7 @@ function ballCanvas() {
   return c;
 }
 
-// A title-screen point guard, built on a chunky 16x24 pixel grid.
+// Default athlete portrait used before a career has a saved player identity.
 function playerCanvas() {
-  const P = 4;
-  const cols = 16;
-  const rows = 24;
-  const c = document.createElement('canvas');
-  c.width = cols * P;
-  c.height = rows * P;
-  const g = c.getContext('2d');
-
-  const block = (x, y, w, h, color) => {
-    g.fillStyle = color;
-    g.fillRect(x * P, y * P, w * P, h * P);
-  };
-
-  const outline = '#100d12';
-  const hair = '#241509';
-  const skin = '#8a5a34';
-  const skinLight = '#c58a5b';
-  const jersey = '#f2f2f2';
-  const jerseyShade = '#b9c8dc';
-  const trim = '#f27624';
-  const shorts = '#e5eaf2';
-  const shoe = '#111a2b';
-
-  block(3, 23, 10, 1, '#51301e');
-
-  // Head, hairline, ears and a face with readable dark pixel features.
-  block(5, 1, 6, 1, outline);
-  block(4, 2, 8, 1, outline);
-  block(4, 3, 1, 4, outline);
-  block(11, 3, 1, 4, outline);
-  block(5, 2, 6, 1, hair);
-  block(5, 3, 6, 4, skin);
-  block(5, 3, 2, 1, skinLight);
-  block(4, 4, 1, 2, skinLight);
-  block(11, 4, 1, 2, skinLight);
-  block(6, 5, 1, 1, outline);
-  block(9, 5, 1, 1, outline);
-  block(7, 7, 3, 1, '#5e3b20');
-  block(7, 8, 2, 1, skin);
-
-  // Broad shoulders, outlined jersey, contrast piping and a small chest number.
-  block(3, 9, 10, 9, outline);
-  block(4, 9, 8, 8, jersey);
-  block(4, 9, 2, 2, jerseyShade);
-  block(10, 9, 2, 2, jerseyShade);
-  block(4, 10, 1, 7, trim);
-  block(11, 10, 1, 7, trim);
-  block(7, 9, 2, 2, trim);
-  block(7, 11, 2, 5, '#19345a');
-  block(5, 16, 6, 1, trim);
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 13px "Courier New", monospace';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText('23', 32, 53);
-
-  // Arms, wrist tape and the ball tucked in on the left side.
-  block(2, 10, 2, 6, skin);
-  block(2, 10, 1, 2, skinLight);
-  block(12, 10, 2, 6, skin);
-  block(13, 10, 1, 2, skinLight);
-  block(2, 15, 2, 1, '#f3e3c8');
-  block(12, 15, 2, 1, '#f3e3c8');
-  block(0, 12, 3, 3, '#21140d');
-  block(1, 12, 2, 2, trim);
-  block(1, 12, 1, 1, '#ffad55');
-  block(2, 12, 1, 2, '#21140d');
-
-  // Shorts, long socks and high-top shoes.
-  block(4, 17, 8, 1, outline);
-  block(5, 18, 6, 3, shorts);
-  block(5, 18, 2, 1, trim);
-  block(9, 18, 2, 1, trim);
-  block(5, 21, 2, 2, skin);
-  block(9, 21, 2, 2, skin);
-  block(4, 22, 4, 1, outline);
-  block(9, 22, 4, 1, outline);
-  block(4, 22, 3, 1, '#f3e3c8');
-  block(10, 22, 3, 1, '#f3e3c8');
-  block(5, 23, 3, 1, trim);
-  block(10, 23, 3, 1, trim);
-
-  return c;
+  return portraitCanvas({ skin: 2, hair: 2, num: 23 }, ['#d95f18', '#f3e3c8']);
 }

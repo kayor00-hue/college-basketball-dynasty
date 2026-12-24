@@ -5,7 +5,7 @@ import { registerIcons } from '../icons.js';
 import { haptic } from '../haptics.js';
 import { unlockAudio, setMuted, isMuted, sfx } from '../audio.js';
 import { drawArena } from '../court.js';
-import { IS_TOUCH, COLORS, C, makeText, makeButton, setupViewport } from '../ui.js';
+import { IS_TOUCH, COLORS, C, makeText, makeButton, num, setupViewport } from '../ui.js';
 import { loadSave, saveState, touchCareer, continueTarget } from '../state.js';
 
 export class MenuScene extends Phaser.Scene {
@@ -87,7 +87,7 @@ export class MenuScene extends Phaser.Scene {
 
     this.playerCard = this.createSaveCard('player');
     this.coachCard = this.createSaveCard('coach');
-    this.hint = makeText(this, 0, 0, '', 8, '#2b1a0c', { origin: 0.5, depth: 5 });
+    this.hint = makeText(this, 0, 0, '', 11, COLORS.muted, { origin: 0.5, depth: 5 });
 
     this.soundBtn = this.add
       .image(0, 0, 'icon-volume-2')
@@ -127,10 +127,10 @@ export class MenuScene extends Phaser.Scene {
     const shadow = this.add.rectangle(0, 0, 150, 104, 0x050a16, 0.6).setOrigin(0, 0).setDepth(1.8);
     const trim = this.add.graphics().setDepth(3);
     const art = this.add.image(0, 0, 'ball').setDepth(4);
-    const label = makeText(this, 0, 0, '', 8, COLORS.gold, { depth: 5 });
-    const main = makeText(this, 0, 0, '', 9, COLORS.cream, { depth: 5 });
-    const detail = makeText(this, 0, 0, '', 7, COLORS.muted, { depth: 5, lineSpacing: 2 });
-    const action = makeText(this, 0, 0, '', 7, COLORS.sky, { depth: 5 });
+    const label = makeText(this, 0, 0, '', 10, COLORS.gold, { depth: 5 });
+    const main = makeText(this, 0, 0, '', 11, COLORS.cream, { depth: 5 });
+    const detail = makeText(this, 0, 0, '', 10, COLORS.muted, { depth: 5, lineSpacing: 2, regular: true });
+    const action = makeText(this, 0, 0, '', 10, COLORS.sky, { depth: 5, regular: true });
     return { mode, bg, shadow, trim, art, label, main, detail, action, hasSave: false };
   }
 
@@ -138,8 +138,24 @@ export class MenuScene extends Phaser.Scene {
     this.save = loadSave();
     this.updateSaveCard(this.playerCard);
     this.updateSaveCard(this.coachCard);
+    const team = this.activeTeam();
+    const playerCareer = this.save.player;
+    const playerTeam = playerCareer && playerCareer.league.teams.find((entry) => entry.id === playerCareer.teamId);
+    const heroTeam = playerTeam || team;
+    if (playerCareer) {
+      const player = playerCareer.player;
+      this.playerImg.setTexture(ensurePortrait(this, player.look || { skin: 2, hair: 2, num: 23 }, heroTeam ? heroTeam.colors : ['#d95f18', '#f3e3c8'], heroTeam ? heroTeam.id : 'player-hero'));
+    } else {
+      this.playerImg.setTexture(ensurePortrait(this, { skin: 2, hair: 2, num: 23 }, heroTeam ? heroTeam.colors : ['#d95f18', '#f3e3c8'], heroTeam ? heroTeam.id : 'default-hero'));
+    }
     const key = isMuted() ? 'icon-volume-x' : 'icon-volume-2';
     if (this.textures.exists(key)) this.soundBtn.setTexture(key);
+  }
+
+  activeTeam() {
+    const mode = this.save.lastMode;
+    const career = (mode && this.save[mode]) || this.save.player || this.save.coach;
+    return career && career.league && career.league.teams.find((team) => team.id === career.teamId);
   }
 
   updateSaveCard(card) {
@@ -149,8 +165,9 @@ export class MenuScene extends Phaser.Scene {
     const teams = career && career.league && Array.isArray(career.league.teams) ? career.league.teams : [];
     const team = career ? teams.find((t) => t.id === career.teamId) : null;
     card.hasSave = hasSave;
+    card.accentColor = hasSave && team ? num(team.colors[0]) : C.gold;
     card.bg.setFillStyle(hasSave ? C.panel2 : C.panel, 0.98);
-    card.bg.setStrokeStyle(2, hasSave ? C.gold : C.line, hasSave ? 1 : 0.8);
+    card.bg.setStrokeStyle(2, hasSave ? card.accentColor : C.line, hasSave ? 1 : 0.8);
     card.label.setText(mode === 'player' ? 'PLAYER CAREER' : 'COACH DYNASTY');
     if (hasSave) {
       const record = career.record || { w: 0, l: 0 };
@@ -232,7 +249,8 @@ export class MenuScene extends Phaser.Scene {
     const { w, h } = setupViewport(this);
     const wide = w >= 780 && w / h >= 1.2;
     const top = Math.round(h * (wide ? 0.27 : 0.25));
-    drawArena(this.gfx, w, h, { floorTop: top / h });
+    const homeTeam = this.activeTeam();
+    drawArena(this.gfx, w, h, { floorTop: top / h, teamColors: homeTeam && homeTeam.colors, teamShort: homeTeam && homeTeam.short });
 
     if (wide) {
       const railW = Math.min(500, Math.max(360, Math.round(w * 0.32)));
@@ -261,10 +279,11 @@ export class MenuScene extends Phaser.Scene {
       this.kicker.setPosition(heroW / 2, top * 0.18);
       this.title.setPosition(heroW / 2, top * 0.51).setFontSize(Math.max(24, Math.min(34, heroW * 0.04)));
       this.sub.setPosition(heroW / 2, top * 0.94).setFontSize(11);
-      this.playerImg.setPosition(heroW * 0.38, top + (h - top) * 0.43).setDisplaySize(156, 234);
+      this.playerImg.setPosition(heroW * 0.38, top + (h - top) * 0.43).setDisplaySize(166, 214);
       this.ballBaseX = heroW * 0.63;
       this.ballBaseY = top + (h - top) * 0.61;
       this.ballImg.setPosition(this.ballBaseX, this.ballBaseY).setDisplaySize(54, 54);
+      this.arenaTag.setText(homeTeam ? `${homeTeam.arena.toUpperCase()}  ·  ${homeTeam.short}` : '36 PROGRAMS  ·  ONE DYNASTY');
       this.arenaTag.setPosition(heroW / 2 + 2, h - 56).setVisible(true);
 
       this.railTitle.setPosition(railCenter, 43).setFontSize(12).setVisible(true);
@@ -276,11 +295,11 @@ export class MenuScene extends Phaser.Scene {
       const cardY = Math.max(218, Math.round(h * 0.34));
       this.layoutSaveCard(this.playerCard, cardX, cardY, cardW, 96);
       this.layoutSaveCard(this.coachCard, cardX, cardY + 108, cardW, 96);
-      this.continueBtn.setPosition(railCenter, cardY + 248).setFontSize(11).setFixedSize(btnW, 38).setAlign('center');
+      this.continueBtn.setPosition(railCenter, cardY + 248).setFontSize(13).setFixedSize(btnW, 38).setAlign('center');
       this.settingsBtn.setPosition(railCenter, cardY + 300).setFontSize(12).setFixedSize(170, 38).setAlign('center');
       this.footerBg.setPosition(railX, h - 31).setSize(railW, 31).setVisible(true);
       this.hint.setText(IS_TOUCH ? 'TAP A MODE OR SAVE SLOT' : '1 PLAYER · 2 COACH · P/C RESUME · ENTER CONTINUES');
-      this.hint.setPosition(railCenter, h - 15).setFontSize(8);
+      this.hint.setPosition(railCenter, h - 15).setFontSize(11);
       this.soundBtn.setPosition(railX + railW - 27, 20);
       return;
     }
@@ -292,10 +311,10 @@ export class MenuScene extends Phaser.Scene {
     this.arenaTag.setVisible(false);
     this.kicker.setPosition(w / 2, top * 0.11);
     this.title.setPosition(w / 2, top * 0.44).setFontSize(Math.max(19, Math.min(30, w * 0.071)));
-    this.sub.setPosition(w / 2, top * 0.91).setFontSize(Math.max(8, Math.min(11, w * 0.028)));
+    this.sub.setPosition(w / 2, top * 0.91).setFontSize(Math.max(9, Math.min(11, w * 0.028)));
 
     const scaleP = Math.max(0.9, Math.min(1.3, h / 600));
-    this.playerImg.setPosition(w / 2 - 34, top + 38).setScale(scaleP);
+    this.playerImg.setPosition(w / 2 - 34, top + 38).setDisplaySize(136 * scaleP, 156 * scaleP);
     this.ballBaseX = w / 2 + 38;
     this.ballBaseY = top + 48;
     this.ballImg.setPosition(this.ballBaseX, this.ballBaseY).setScale(Math.max(0.8, Math.min(1.25, h / 620)));
@@ -315,10 +334,10 @@ export class MenuScene extends Phaser.Scene {
     this.layoutSaveCard(this.coachCard, railX + actionW + gap, cardY, actionW, cardH);
     const settingsY = cardY + cardH + 34;
     this.settingsBtn.setPosition(w / 2, settingsY).setFontSize(Math.max(11, Math.min(14, w * 0.04))).setFixedSize(Math.min(190, w - 48), 38).setAlign('center');
-    this.continueBtn.setPosition(w / 2, settingsY + 49).setFontSize(11).setFixedSize(Math.min(250, w - 48), 38).setAlign('center');
+    this.continueBtn.setPosition(w / 2, settingsY + 49).setFontSize(13).setFixedSize(Math.min(250, w - 48), 38).setAlign('center');
     this.footerBg.setPosition(0, h - 31).setSize(w, 31).setVisible(true);
     this.hint.setText(IS_TOUCH ? 'TAP A MODE OR SAVE SLOT' : '1 PLAYER · 2 COACH · P/C RESUME · ENTER CONTINUES');
-    this.hint.setPosition(w / 2, h - 15).setFontSize(8);
+    this.hint.setPosition(w / 2, h - 15).setFontSize(11);
     this.soundBtn.setPosition(w - 28, 20);
   }
 
@@ -326,15 +345,15 @@ export class MenuScene extends Phaser.Scene {
     card.bg.setPosition(x, y).setSize(w, h);
     card.shadow.setPosition(x + 3, y + 4).setSize(w, h);
     card.trim.clear();
-    card.trim.fillStyle(card.hasSave ? C.gold : C.line, card.hasSave ? 0.72 : 0.3);
+    card.trim.fillStyle(card.hasSave ? card.accentColor : C.line, card.hasSave ? 0.86 : 0.3);
     card.trim.fillRect(x + 2, y + 2, Math.min(34, w - 4), 3);
     card.trim.fillStyle(0xffffff, 0.08);
     card.trim.fillRect(x + 4, y + 7, w - 8, 1);
     card.art.setPosition(x + 25, y + h * 0.57).setDisplaySize(36, 44);
     card.label.setPosition(x + 9, y + 10);
-    card.main.setPosition(x + 49, y + 31).setFontSize(Math.max(7, Math.min(9, w * 0.058)));
-    card.detail.setPosition(x + 49, y + 47).setFontSize(Math.max(6, Math.min(7, w * 0.045)));
-    card.action.setPosition(x + 49, y + h - 17).setFontSize(Math.max(6, Math.min(7, w * 0.045)));
+    card.main.setPosition(x + 49, y + 31).setFontSize(Math.max(11, Math.min(12, w * 0.058)));
+    card.detail.setPosition(x + 49, y + 47).setFontSize(Math.max(10, Math.min(11, w * 0.045)));
+    card.action.setPosition(x + 49, y + h - 17).setFontSize(Math.max(10, Math.min(11, w * 0.045)));
   }
 
   update(time) {

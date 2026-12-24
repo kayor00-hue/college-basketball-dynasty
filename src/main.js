@@ -6,9 +6,19 @@ import { CreatePlayerScene } from './scenes/CreatePlayerScene.js';
 import { PlayerCareerScene } from './scenes/PlayerCareerScene.js';
 import { CoachSetupScene } from './scenes/CoachSetupScene.js';
 import { CoachCareerScene } from './scenes/CoachCareerScene.js';
+import { HighlightsScene } from './scenes/HighlightsScene.js';
 import { GameResultScene } from './scenes/GameResultScene.js';
 import { SettingsScene } from './scenes/SettingsScene.js';
+import { AwardsScene } from './scenes/AwardsScene.js';
 import { themeValue } from './theme.js';
+import { RENDER_SCALE } from './ui.js';
+
+const stage = document.getElementById('stage');
+const getRenderSize = () => ({
+  width: Math.max(1, Math.round((stage.clientWidth || window.innerWidth) * RENDER_SCALE)),
+  height: Math.max(1, Math.round((stage.clientHeight || window.innerHeight) * RENDER_SCALE))
+});
+const initialRenderSize = getRenderSize();
 
 // On window so the running game can be inspected from outside the module graph.
 window.game = new Phaser.Game({
@@ -16,13 +26,15 @@ window.game = new Phaser.Game({
   parent: 'stage',
   backgroundColor: themeValue('--bg'),
   pixelArt: true,
+  roundPixels: true,
 
   scale: {
-    // The panel can be any shape, a phone's or a wide window's, and can change
-    // size, so the game fills whatever it is given rather than assuming a
-    // fixed resolution.
-    // Scenes read this.scale.gameSize instead of hardcoding width and height.
-    mode: Phaser.Scale.RESIZE,
+    // Render at the device's pixel density; scenes convert back to logical
+    // coordinates so the layout keeps the same size on screen.
+    parent: stage,
+    mode: Phaser.Scale.FIT,
+    width: initialRenderSize.width,
+    height: initialRenderSize.height,
     autoCenter: Phaser.Scale.CENTER_BOTH
   },
 
@@ -41,5 +53,13 @@ window.game = new Phaser.Game({
     activePointers: 3
   },
 
-  scene: [MenuScene, CreatePlayerScene, PlayerCareerScene, CoachSetupScene, CoachCareerScene, GameResultScene, SettingsScene]
+  scene: [MenuScene, CreatePlayerScene, PlayerCareerScene, CoachSetupScene, CoachCareerScene, HighlightsScene, GameResultScene, SettingsScene, AwardsScene]
+});
+
+window.addEventListener('resize', () => {
+  const size = getRenderSize();
+  const current = window.game.scale.gameSize;
+  if (current.width !== size.width || current.height !== size.height) {
+    window.game.scale.setGameSize(size.width, size.height);
+  }
 });

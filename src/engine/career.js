@@ -12,12 +12,14 @@ import {
   makePlayer,
   makeRecruits,
   overall,
+  teamOverall,
   emptyStats,
   resetLeagueForNewSeason,
   collectNames,
   clamp
 } from './model.js';
 import { makeRng, randomSeed } from './rng.js';
+import { archiveChampion, recordGames } from './records.js';
 import {
   DEFAULT_STRATEGY,
   playLeagueRound,
@@ -45,6 +47,81 @@ export const TRAINING_DESC = {
   conditioning: 'Whole roster +1 speed',
   film: 'Whole roster +1 passing'
 };
+
+export const FACILITY_LEVEL_CAP = 3;
+
+export const FACILITIES = [
+  {
+    key: 'assistants',
+    label: 'ASSISTANT COACHES',
+    focus: 'NIL-funded recruiting staff',
+    bonusUnit: 'RECRUIT INTEREST / WEEK',
+    bonusPerLevel: 2,
+    costs: [12000, 22000, 36000]
+  },
+  {
+    key: 'shootingGym',
+    label: 'SHOOTING GYM',
+    focus: 'Guard and wing shooting drills',
+    bonusUnit: 'SHOOTING POINT / PLAYER',
+    bonusPerLevel: 1,
+    costs: [10000, 18000, 30000]
+  },
+  {
+    key: 'weightRoom',
+    label: 'WEIGHT ROOM',
+    focus: 'Big man and conditioning sessions',
+    bonusUnit: 'TRAINING POINT / PLAYER',
+    bonusPerLevel: 1,
+    costs: [12000, 22000, 36000]
+  },
+  {
+    key: 'filmRoom',
+    label: 'FILM ROOM',
+    focus: 'Defense and film-study sessions',
+    bonusUnit: 'TRAINING POINT / PLAYER',
+    bonusPerLevel: 1,
+    costs: [8000, 16000, 26000]
+  }
+];
+
+export function ensureCoachFacilities(cc) {
+  if (!cc) return false;
+  const current = cc.facilities && typeof cc.facilities === 'object' ? cc.facilities : {};
+  const facilities = {};
+  let changed = !cc.facilities || typeof cc.facilities !== 'object';
+  for (const facility of FACILITIES) {
+    const raw = Number(current[facility.key]);
+    const level = Number.isFinite(raw) ? clamp(Math.floor(raw), 0, FACILITY_LEVEL_CAP) : 0;
+    facilities[facility.key] = level;
+    if (current[facility.key] !== level) changed = true;
+  }
+  if (Object.keys(current).length !== FACILITIES.length) changed = true;
+  if (changed) {
+    cc.facilities = facilities;
+    cc.updatedAt = Date.now();
+  }
+  return changed;
+}
+
+export function facilityUpgradeCost(key, level) {
+  const facility = FACILITIES.find((entry) => entry.key === key);
+  return facility && level >= 0 && level < FACILITY_LEVEL_CAP ? facility.costs[level] : 0;
+}
+
+export function coachUpgradeFacility(cc, key) {
+  const facility = FACILITIES.find((entry) => entry.key === key);
+  if (!facility) return { ok: false, msg: 'Facility not found' };
+  ensureCoachFacilities(cc);
+  const level = cc.facilities[key];
+  if (level >= FACILITY_LEVEL_CAP) return { ok: false, msg: `${facility.label} is already at max level` };
+  const cost = facility.costs[level];
+  if (cc.nilBudget < cost) return { ok: false, msg: 'Not enough NIL budget for this upgrade' };
+  cc.nilBudget -= cost;
+  cc.facilities[key] = level + 1;
+  cc.updatedAt = Date.now();
+  return { ok: true, msg: `${facility.label} upgraded to level ${level + 1}.`, cost, level: level + 1 };
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -87,6 +164,15 @@ function teamName(cc, id) {
 
 export function playerOvr(pc) {
   return overall({ pos: pc.player.pos, attrs: pc.player.attrs });
+}
+
+export function playerTournamentPressure(pc) {
+  const team = pc.league.teams.find((candidate) => candidate.id === pc.teamId);
+  const experience = (pc.history || []).length;
+  if (!team) return { pressure: 0, reliance: 0, experience, penalty: 0 };
+  const reliance = clamp(Math.round(52 + (playerOvr(pc) - teamOverall(team)) * 2.4), 18, 100);
+  const pressure = clamp(Math.round(reliance * Math.pow(0.46, experience)), 0, 100);
+  return { pressure, reliance, experience, penalty: Math.round(pressure / 50) };
 }
 
 export function playerSchoolOffers(seed) {
@@ -141,11 +227,16 @@ export function createPlayerCareer(save, { name, pos, look, teamId, seed }) {
     seasonNumber: 1,
     year: 'FR',
     week: 0,
+    phase: 'regular',
+    tournament: null,
+    tournamentIntroShown: false,
     record: { w: 0, l: 0 },
     totals: { gp: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fgm: 0, fga: 0, tpm: 0 },
     gameLog: [],
     history: [],
     awards: [],
+    awardsCeremony: null,
+    awardsCeremonyPending: false,
     careerOver: false
   };
   save.player = pc;
@@ -195,33 +286,81 @@ export function buyPlayerCamp(pc, cost, gain) {
   return true;
 }
 
+function playerLineup(pc, pressure = 0) {
+  const team = pc.league.teams.find((t) => t.id === pc.teamId);
+  const penalty = Math.round(pressure / 50);
+  const attrs = { ...pc.player.attrs };
+  for (const attr of ['shooting', 'finishing', 'passing']) attrs[attr] = Math.max(25, attrs[attr] - penalty);
+  const virtual = {
+    id: 'user',
+    name: pc.player.name,
+    pos: pc.player.pos,
+    year: pc.year,
+    attrs,
+    ovr: overall({ pos: pc.player.pos, attrs }),
+    isVirtual: true
+  };
+  const lineup = [...team.roster].sort((a, b) => b.ovr - a.ovr).slice(0, 5);
+  lineup.sort((a, b) => a.ovr - b.ovr);
+  lineup[0] = virtual;
+  return lineup;
+}
+
+function addPlayerLineToTotals(pc, line) {
+  const t = pc.totals;
+  t.gp += 1;
+  t.pts += line.pts;
+  t.reb += line.reb;
+  t.ast += line.ast;
+  t.stl += line.stl;
+  t.blk += line.blk;
+  t.fgm += line.fgm;
+  t.fga += line.fga;
+  t.tpm += line.tpm;
+}
+
+function rewardPlayerGame(pc, line, win) {
+  const rating = clamp(
+    6.0 +
+      (line.pts - 10) * 0.14 +
+      line.reb * 0.12 +
+      line.ast * 0.14 +
+      line.stl * 0.2 +
+      line.blk * 0.2 +
+      (win ? 1.0 : -0.5),
+    3.5,
+    10
+  );
+  const divMult = pc.division === 1 ? 1.6 : pc.division === 2 ? 1.0 : 0.6;
+  const earnings =
+    Math.round(
+      ((line.pts * 110 + line.reb * 40 + line.ast * 45 + (win ? 700 : 150) + pc.player.reputation * 35) * divMult) / 100
+    ) * 100;
+  pc.player.nil += earnings;
+  pc.player.reputation = clamp(
+    pc.player.reputation + line.pts * 0.12 + (win ? 0.8 : 0.15) + (rating >= 8.5 ? 1 : 0),
+    0,
+    100
+  );
+  pc.player.tp += 3 + (win ? 1 : 0);
+  return { rating, earnings };
+}
+
 export function playPlayerGame(save, pc) {
+  if (pc.phase === 'tournament' || pc.phase === 'complete') return null;
   const rng = makeRng(randomSeed());
   const league = pc.league;
   const week = league.week;
   if (week >= league.schedule.length) return null;
 
   const team = league.teams.find((t) => t.id === pc.teamId);
-  const virtual = {
-    id: 'user',
-    name: pc.player.name,
-    pos: pc.player.pos,
-    year: pc.year,
-    attrs: pc.player.attrs,
-    ovr: playerOvr(pc),
-    isVirtual: true
-  };
-
-  const lineup = [...team.roster].sort((a, b) => b.ovr - a.ovr).slice(0, 5);
-  lineup.sort((a, b) => a.ovr - b.ovr);
-  lineup[0] = virtual;
-
   const round = playLeagueRound(league, week, rng, {
     userId: pc.teamId,
-    userLineup: lineup,
+    userLineup: playerLineup(pc),
     userStrategy: null
   });
   const g = round.featured;
+  recordGames(save, round.games, pc, 'player');
   league.week = week + 1;
   pc.week = league.week;
 
@@ -238,43 +377,8 @@ export function playPlayerGame(save, pc) {
 
   if (win) pc.record.w += 1;
   else pc.record.l += 1;
-
-  const t = pc.totals;
-  t.gp += 1;
-  t.pts += line.pts;
-  t.reb += line.reb;
-  t.ast += line.ast;
-  t.stl += line.stl;
-  t.blk += line.blk;
-  t.fgm += line.fgm;
-  t.fga += line.fga;
-  t.tpm += line.tpm;
-
-  const rating = clamp(
-    6.0 +
-      (line.pts - 10) * 0.14 +
-      line.reb * 0.12 +
-      line.ast * 0.14 +
-      line.stl * 0.2 +
-      line.blk * 0.2 +
-      (win ? 1.0 : -0.5),
-    3.5,
-    10
-  );
-
-  const divMult = pc.division === 1 ? 1.6 : pc.division === 2 ? 1.0 : 0.6;
-  const earnings =
-    Math.round(
-      ((line.pts * 110 + line.reb * 40 + line.ast * 45 + (win ? 700 : 150) + pc.player.reputation * 35) * divMult) / 100
-    ) * 100;
-  pc.player.nil += earnings;
-  pc.player.reputation = clamp(
-    pc.player.reputation + line.pts * 0.12 + (win ? 0.8 : 0.15) + (rating >= 8.5 ? 1 : 0),
-    0,
-    100
-  );
-  pc.player.tp += 3 + (win ? 1 : 0);
-  pc.updatedAt = Date.now();
+  addPlayerLineToTotals(pc, line);
+  const { rating, earnings } = rewardPlayerGame(pc, line, win);
 
   pc.gameLog.push({
     week: week + 1,
@@ -286,10 +390,17 @@ export function playPlayerGame(save, pc) {
     rating
   });
 
-  let seasonEnd = null;
+  let note = '';
   if (league.week >= league.schedule.length) {
-    seasonEnd = finishPlayerSeason(pc, rng);
+    pc.phase = 'tournament';
+    pc.tournament = buildTournament(league);
+    pc.tournamentIntroShown = false;
+    const seed = pc.tournament.seeds.indexOf(pc.teamId) + 1;
+    note = seed > 0
+      ? `REGULAR SEASON COMPLETE · TOURNAMENT SEED #${seed}`
+      : 'REGULAR SEASON COMPLETE · MISSED THE TOP EIGHT';
   }
+  pc.updatedAt = Date.now();
 
   return {
     mode: 'player',
@@ -300,9 +411,12 @@ export function playPlayerGame(save, pc) {
     oppShort: opp.short,
     teamColors: team.colors,
     oppColors: opp.colors,
+    arenaColors: userIsHome ? team.colors : opp.colors,
     teamScore,
     oppScore,
     win,
+    box,
+    oppBox: userIsHome ? g.awayBox : g.homeBox,
     line: {
       pts: line.pts,
       reb: line.reb,
@@ -317,76 +431,253 @@ export function playPlayerGame(save, pc) {
     rating,
     earnings,
     weekLabel: `GAME ${week + 1} OF ${league.schedule.length}`,
-    note: seasonEnd ? buildPlayerSeasonNote(seasonEnd) : '',
+    note,
+    awards: [],
+    careerOver: false,
+    seasonEnd: null
+  };
+}
+
+function playerTournamentFinish(pc) {
+  const t = pc.tournament;
+  if (!t || !t.seeds.includes(pc.teamId)) return 'MISSED TOURNAMENT';
+  if (t.champion === pc.teamId) return 'DIVISION CHAMPION';
+  for (const round of t.rounds) {
+    for (const m of round.matchups) {
+      if ((m.a === pc.teamId || m.b === pc.teamId) && m.winner && m.winner !== pc.teamId) {
+        return `ELIMINATED IN ${round.name}`;
+      }
+    }
+  }
+  return 'TOURNAMENT COMPLETE';
+}
+
+export function playPlayerTournamentRound(save, pc) {
+  if (pc.phase !== 'tournament' || !pc.tournament || pc.tournament.champion) return null;
+  const t = pc.tournament;
+  const round = t.rounds[t.round];
+  if (!round || !round.matchups.some((m) => m.a === pc.teamId || m.b === pc.teamId)) return null;
+
+  const rng = makeRng(randomSeed());
+  const team = pc.league.teams.find((candidate) => candidate.id === pc.teamId);
+  const pressure = playerTournamentPressure(pc);
+  const played = playTournamentRound(pc.league, t, pc.teamId, rng, {
+    userLineup: playerLineup(pc, pressure.pressure),
+    userStrategy: null
+  });
+  recordGames(save, played.games, pc, 'player');
+  const g = played.featured;
+  if (!g) return null;
+
+  const userIsHome = g.userIsHome;
+  const teamScore = userIsHome ? g.homeScore : g.awayScore;
+  const oppScore = userIsHome ? g.awayScore : g.homeScore;
+  const oppId = userIsHome ? g.awayId : g.homeId;
+  const opp = pc.league.teams.find((candidate) => candidate.id === oppId);
+  const box = userIsHome ? g.homeBox : g.awayBox;
+  const line = box.find((entry) => entry.id === 'user') || {
+    pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fgm: 0, fga: 0, tpm: 0, min: 0
+  };
+  const win = teamScore > oppScore;
+  addPlayerLineToTotals(pc, line);
+  const { rating, earnings } = rewardPlayerGame(pc, line, win);
+  pc.gameLog.push({
+    week: pc.league.schedule.length + t.round,
+    phase: 'tournament',
+    tournamentRound: played.roundName,
+    oppId,
+    win,
+    teamScore,
+    oppScore,
+    line: { pts: line.pts, reb: line.reb, ast: line.ast, stl: line.stl, blk: line.blk },
+    rating
+  });
+
+  let seasonEnd = null;
+  if (played.champion) seasonEnd = finishPlayerSeason(pc, rng, save);
+  pc.updatedAt = Date.now();
+
+  let note = '';
+  if (seasonEnd) note = buildPlayerSeasonNote(seasonEnd);
+  else note = win ? `${played.roundName} WIN · ADVANCING` : `ELIMINATED IN ${played.roundName}`;
+  note += `\nNIL EARNINGS +$${Math.round(earnings / 100) / 10}K`;
+
+  return {
+    mode: 'player',
+    back: 'Player',
+    tournamentRound: true,
+    pressure: pressure.pressure,
+    pressurePenalty: pressure.penalty,
+    championship: !!(seasonEnd && seasonEnd.champion),
+    championshipBonus: seasonEnd ? seasonEnd.championBonus : 0,
+    teamName: team.name,
+    oppName: opp.name,
+    teamShort: team.short,
+    oppShort: opp.short,
+    teamColors: team.colors,
+    oppColors: opp.colors,
+    arenaColors: userIsHome ? team.colors : opp.colors,
+    teamScore,
+    oppScore,
+    win,
+    box,
+    oppBox: userIsHome ? g.awayBox : g.homeBox,
+    line: {
+      pts: line.pts,
+      reb: line.reb,
+      ast: line.ast,
+      stl: line.stl,
+      blk: line.blk,
+      fgm: line.fgm,
+      fga: line.fga,
+      tpm: line.tpm,
+      min: line.min
+    },
+    rating,
+    earnings,
+    weekLabel: played.roundName,
+    note,
     awards: seasonEnd ? seasonEnd.awards : [],
     careerOver: seasonEnd ? seasonEnd.careerOver : false,
     seasonEnd
   };
 }
 
+export function simulatePlayerTournamentRound(save, pc) {
+  if (pc.phase !== 'tournament' || !pc.tournament || pc.tournament.champion) return null;
+  const t = pc.tournament;
+  const round = t.rounds[t.round];
+  if (!round || round.matchups.some((m) => m.a === pc.teamId || m.b === pc.teamId)) return null;
+
+  const rng = makeRng(randomSeed());
+  const played = playTournamentRound(pc.league, t, null, rng, {});
+  recordGames(save, played.games, pc, 'player');
+  const seasonEnd = played.champion ? finishPlayerSeason(pc, rng, save) : null;
+  pc.updatedAt = Date.now();
+  return { roundName: played.roundName, champion: played.champion, seasonEnd };
+}
+
 function buildPlayerSeasonNote(seasonEnd) {
   const bits = [`SEASON ${seasonEnd.seasonNumber} COMPLETE · ${seasonEnd.entry.record} · ${seasonEnd.entry.finish}`];
+  bits.push(`TOURNAMENT: ${seasonEnd.entry.tournament}`);
+  if (seasonEnd.champion) bits.push(`CHAMPIONSHIP NIL BONUS +$${Math.round(seasonEnd.championBonus / 1000)}K`);
   if (seasonEnd.awards.length) bits.push(`AWARDS: ${seasonEnd.awards.join(' · ')}`);
   if (seasonEnd.careerOver) bits.push('COLLEGE CAREER COMPLETE');
   return bits.join('\n');
 }
 
-export function finishPlayerSeason(pc, rng) {
+export function finishPlayerSeason(pc, rng, save) {
+  if (!pc.tournament || !pc.tournament.champion) return null;
   const t = pc.totals;
   const avg = playerAverages(t);
   const rows = standings(pc.league);
   const rank = rows.findIndex((r) => r.team.id === pc.teamId) + 1;
   const team = pc.league.teams.find((x) => x.id === pc.teamId);
+  const championId = pc.tournament.champion;
+  const champion = championId === pc.teamId;
+  const championTeam = pc.league.teams.find((entry) => entry.id === championId);
+  const championBonus = champion ? DIVISION_INFO[pc.division].champBonus : 0;
+  const seasonNumber = pc.seasonNumber;
+  const honors = computeLeagueAwards(pc.league, pc.teamId, {
+    id: 'user',
+    name: pc.player.name,
+    pos: pc.player.pos,
+    year: pc.year,
+    stars: pc.player.stars,
+    ovr: playerOvr(pc),
+    team: team.short,
+    teamName: team.name,
+    teamId: team.id,
+    gp: avg.gp,
+    ppg: avg.ppg,
+    rpg: avg.rpg,
+    apg: avg.apg
+  });
 
   const awards = [];
-  if (pc.year === 'FR' && avg.ppg >= 9) awards.push('FRESHMAN OF THE YEAR');
-  if (avg.ppg >= 13.5 || avg.ppg + avg.rpg + avg.apg >= 23) awards.push('ALL-CONFERENCE FIRST TEAM');
-  if (avg.ppg >= 19 && rank <= 4) awards.push('PLAYER OF THE YEAR');
+  if (honors.freshman && honors.freshman.id === 'user') awards.push('FRESHMAN OF THE YEAR');
+  if (honors.allDivisionFirst.some((player) => player.id === 'user')) awards.push('ALL-DIVISION FIRST TEAM');
+  else if (honors.allDivisionSecond.some((player) => player.id === 'user')) awards.push('ALL-DIVISION SECOND TEAM');
+  if (honors.poty && honors.poty.id === 'user') awards.push('PLAYER OF THE YEAR');
   if (rank === 1) awards.push('REGULAR SEASON CHAMPION');
+  if (champion) awards.push('DIVISION TOURNAMENT CHAMPION');
 
   if (awards.length) {
     pc.player.reputation = clamp(pc.player.reputation + 6 + awards.length * 3, 0, 100);
     pc.player.nil += 15000 + awards.length * 10000;
   }
+  pc.player.nil += championBonus;
 
+  const tournament = playerTournamentFinish(pc);
   const entry = {
-    season: pc.seasonNumber,
+    season: seasonNumber,
     year: pc.year,
     teamId: pc.teamId,
     teamName: team.name,
     division: pc.division,
     record: `${pc.record.w}-${pc.record.l}`,
     finish: `#${rank} OF 12`,
+    tournament,
+    champion,
+    championTeam: championTeam ? championTeam.name : '',
     gp: t.gp,
     totals: { ...t },
     averages: avg,
     awards,
+    honors,
     ovr: playerOvr(pc)
   };
+  const ceremony = {
+    mode: 'player',
+    season: seasonNumber,
+    division: pc.division,
+    teamName: team.name,
+    playerName: pc.player.name,
+    record: entry.record,
+    awards: honors,
+    champion: championTeam
+      ? { id: championTeam.id, name: championTeam.name, short: championTeam.short, colors: [...championTeam.colors] }
+      : null
+  };
+  entry.ceremony = ceremony;
   pc.history.push(entry);
-  for (const a of awards) pc.awards.push(`YEAR ${pc.seasonNumber} · ${a}`);
+  for (const a of awards) pc.awards.push(`YEAR ${seasonNumber} · ${a}`);
+  if (championTeam) {
+    archiveChampion(save, {
+      mode: 'player',
+      career: pc,
+      champion: championTeam,
+      record: `${championTeam.record.w}-${championTeam.record.l}`,
+      awards: honors
+    });
+  }
+  pc.awardsCeremony = ceremony;
+  pc.awardsCeremonyPending = true;
 
   pc.player.stars = clamp(Math.floor((playerOvr(pc) - 40) / 9) + 1, 1, 5);
 
-  const seasonNumber = pc.seasonNumber;
   const yearIdx = YEARS.indexOf(pc.year);
   let careerOver = false;
 
   if (yearIdx >= YEARS.length - 1) {
     pc.careerOver = true;
+    pc.phase = 'complete';
     careerOver = true;
   } else {
     pc.year = YEARS[yearIdx + 1];
     pc.seasonNumber += 1;
     resetLeagueForNewSeason(pc.league, rng);
     pc.week = 0;
+    pc.phase = 'regular';
+    pc.tournament = null;
+    pc.tournamentIntroShown = false;
     pc.record = { w: 0, l: 0 };
     pc.totals = { gp: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fgm: 0, fga: 0, tpm: 0 };
     pc.gameLog = [];
   }
   pc.updatedAt = Date.now();
 
-  return { awards, avg, rank, entry, careerOver, seasonNumber };
+  return { awards, honors, avg, rank, entry, ceremony, careerOver, seasonNumber, champion, championBonus };
 }
 
 // ---------------------------------------------------------------- coach career
@@ -415,11 +706,15 @@ export function createCoachCareer(save, { teamId, seed }) {
     tournament: null,
     record: { w: 0, l: 0 },
     trainedWeek: -1,
+    facilities: { assistants: 0, shootingGym: 0, weightRoom: 0, filmRoom: 0 },
     seasonNumber: 1,
     history: [],
     awards: null,
+    awardsCeremony: null,
+    awardsCeremonyPending: false,
     recap: null
   };
+  ensureRecruitBattles(cc);
   save.coach = cc;
   return cc;
 }
@@ -434,10 +729,76 @@ function refreshRecruits(cc, rng, count) {
   const team = userTeam(cc);
   const fresh = makeRecruits(rng, cc.division, team.prestige, count, recruitNames(cc));
   cc.recruits.push(...fresh);
+  ensureRecruitBattles(cc);
   while (cc.recruits.length > 8) cc.recruits.shift();
 }
 
-export function computeLeagueAwards(league, userTeamId) {
+function hashSeed(value) {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return hash >>> 0 || 1;
+}
+
+function initializeRecruitBattle(cc, recruit) {
+  const team = userTeam(cc);
+  const rng = makeRng(hashSeed(`${cc.teamId}:${cc.seasonNumber}:${recruit.id}`));
+  const rivals = rng
+    .shuffle(cc.league.teams.filter((candidate) => candidate.id !== cc.teamId))
+    .slice(0, 2)
+    .map((candidate) => ({ teamId: candidate.id, interest: rng.int(30, 58) }));
+  recruit.battle = {
+    interest: clamp(34 + (team.prestige - 3) * 7 + rng.int(-5, 5), 15, 65),
+    rivals,
+    extraOffer: 0,
+    startingPromise: false
+  };
+}
+
+export function ensureRecruitBattles(cc) {
+  let changed = false;
+  for (const recruit of cc.recruits || []) {
+    if (!recruit.battle || !Array.isArray(recruit.battle.rivals)) {
+      initializeRecruitBattle(cc, recruit);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export function recruitBidCost(recruit) {
+  return Math.max(3000, Math.round((recruit.ask * 0.12) / 1000) * 1000);
+}
+
+export function canCommitRecruit(cc, recruit) {
+  if (!recruit || !recruit.battle) return false;
+  const team = userTeam(cc);
+  if (!team || team.roster.length >= 12 || cc.nilBudget < recruit.ask) return false;
+  const rivalLead = Math.max(0, ...recruit.battle.rivals.map((rival) => rival.interest));
+  return recruit.battle.interest >= 68 && recruit.battle.interest >= rivalLead;
+}
+
+function advanceRecruitBattles(cc, rng) {
+  ensureRecruitBattles(cc);
+  ensureCoachFacilities(cc);
+  const recruitingBonus = cc.facilities.assistants * 2;
+  const lost = [];
+  const lostIds = new Set();
+  for (const recruit of cc.recruits) {
+    const battle = recruit.battle;
+    battle.interest = clamp(battle.interest + rng.int(1, 4) + recruitingBonus, 0, 100);
+    for (const rival of battle.rivals) rival.interest = clamp(rival.interest + rng.int(3, 6), 0, 100);
+    const leader = battle.rivals.reduce((best, rival) => (rival.interest > (best ? best.interest : 0) ? rival : best), null);
+    if (leader && leader.interest >= 100 && leader.interest > battle.interest) {
+      const program = cc.league.teams.find((candidate) => candidate.id === leader.teamId);
+      lost.push(`${recruit.name} committed to ${program ? program.name : 'a rival program'}.`);
+      lostIds.add(recruit.id);
+    }
+  }
+  if (lostIds.size) cc.recruits = cc.recruits.filter((recruit) => !lostIds.has(recruit.id));
+  return lost;
+}
+
+export function computeLeagueAwards(league, userTeamId, extraCandidate = null) {
   const rows = standings(league);
   const candidates = [];
   for (const t of league.teams) {
@@ -449,22 +810,43 @@ export function computeLeagueAwards(league, userTeamId) {
       candidates.push({ p, team: t, ppg, rpg, apg, score: ppg + rpg * 0.6 + apg * 0.7 });
     }
   }
-  candidates.sort((a, b) => b.score - a.score);
+  if (extraCandidate && extraCandidate.gp >= 5) {
+    const team = league.teams.find((candidate) => candidate.id === extraCandidate.teamId);
+    candidates.push({
+      p: extraCandidate,
+      team: team || { id: extraCandidate.teamId, short: extraCandidate.team, name: extraCandidate.teamName },
+      ppg: extraCandidate.ppg,
+      rpg: extraCandidate.rpg,
+      apg: extraCandidate.apg,
+      score: extraCandidate.ppg + extraCandidate.rpg * 0.6 + extraCandidate.apg * 0.7
+    });
+  }
+  candidates.sort((a, b) => b.score - a.score || a.p.name.localeCompare(b.p.name));
   const fmt = (c) => ({
+    id: c.p.id,
     name: c.p.name,
     pos: c.p.pos,
+    year: c.p.year,
     team: c.team.short,
     teamName: c.team.name,
+    teamId: c.team.id,
     ppg: c.ppg,
     rpg: c.rpg,
     apg: c.apg,
     stars: c.p.stars,
     ovr: c.p.ovr
   });
+  const firstTeam = candidates.slice(0, 5).map(fmt);
+  const secondTeam = candidates.slice(5, 10).map(fmt);
+  const topFreshman = candidates.find((candidate) => candidate.p.year === 'FR');
   return {
     poty: candidates.length ? fmt(candidates[0]) : null,
-    allDivision: candidates.slice(0, 5).map(fmt),
+    freshman: topFreshman ? fmt(topFreshman) : null,
+    allDivisionFirst: firstTeam,
+    allDivisionSecond: secondTeam,
+    allDivision: [...firstTeam, ...secondTeam],
     coty: rows[0] ? rows[0].team.name : '',
+    cotyTeamId: rows[0] ? rows[0].team.id : null,
     userCoty: rows[0] ? rows[0].team.id === userTeamId : false,
     bestRecord: rows[0] ? `${rows[0].w}-${rows[0].l}` : ''
   };
@@ -482,6 +864,7 @@ export function coachPlayWeek(save, cc) {
     userStrategy: cc.strategy
   });
   const g = round.featured;
+  recordGames(save, round.games, cc, 'coach');
   cc.week += 1;
   cc.league.week = cc.week;
   cc.record.w = team.record.w;
@@ -498,6 +881,7 @@ export function coachPlayWeek(save, cc) {
   if (win) cc.nilBudget += info.winBonus;
 
   refreshRecruits(cc, rng, 2);
+  const recruitingNews = advanceRecruitBattles(cc, rng);
 
   let note = '';
   let phaseNote = '';
@@ -508,7 +892,7 @@ export function coachPlayWeek(save, cc) {
     const seed = cc.tournament.seeds.indexOf(cc.teamId) + 1;
     phaseNote = seed > 0 ? `REGULAR SEASON COMPLETE — TOURNAMENT SEED #${seed}` : 'REGULAR SEASON COMPLETE — MISSED THE TOURNAMENT';
   }
-  note = phaseNote;
+  note = [phaseNote, ...recruitingNews].filter(Boolean).join('\n');
   cc.updatedAt = Date.now();
 
   return {
@@ -520,10 +904,12 @@ export function coachPlayWeek(save, cc) {
     oppShort: opp.short,
     teamColors: team.colors,
     oppColors: opp.colors,
+    arenaColors: userIsHome ? team.colors : opp.colors,
     teamScore,
     oppScore,
     win,
     box: userIsHome ? g.homeBox : g.awayBox,
+    oppBox: userIsHome ? g.awayBox : g.homeBox,
     note,
     weekLabel: `GAME ${cc.week} OF ${cc.league.schedule.length}`
   };
@@ -537,6 +923,7 @@ export function coachPlayTournament(save, cc) {
     userLineup: getStarters(cc),
     userStrategy: cc.strategy
   });
+  recordGames(save, res.games, cc, 'coach');
 
   let note = '';
   let result = null;
@@ -561,16 +948,19 @@ export function coachPlayTournament(save, cc) {
     result = {
       mode: 'coach',
       back: 'Coach',
+      tournamentRound: true,
       teamName: team.name,
       oppName: opp.name,
       teamShort: team.short,
       oppShort: opp.short,
       teamColors: team.colors,
       oppColors: opp.colors,
+      arenaColors: userIsHome ? team.colors : opp.colors,
       teamScore,
       oppScore,
       win,
       box: userIsHome ? g.homeBox : g.awayBox,
+      oppBox: userIsHome ? g.awayBox : g.homeBox,
       note,
       weekLabel: res.roundName
     };
@@ -579,17 +969,19 @@ export function coachPlayTournament(save, cc) {
   return result;
 }
 
-export function coachSimTournamentRound(cc) {
+export function coachSimTournamentRound(save, cc) {
   if (cc.phase !== 'tournament' || !cc.tournament || cc.tournament.champion) return;
   const rng = makeRng(randomSeed());
   const res = playTournamentRound(cc.league, cc.tournament, null, rng, {});
+  recordGames(save, res.games, cc, 'coach');
   cc.updatedAt = Date.now();
   return res;
 }
 
-export function coachSimToChampion(cc) {
+export function coachSimToChampion(save, cc) {
   if (!cc.tournament || cc.tournament.champion) return;
-  simulateTournamentToEnd(cc.league, cc.tournament, makeRng(randomSeed()));
+  const games = simulateTournamentToEnd(cc.league, cc.tournament, makeRng(randomSeed()));
+  recordGames(save, games, cc, 'coach');
   cc.updatedAt = Date.now();
 }
 
@@ -606,6 +998,27 @@ function tournamentFinish(t, userId) {
   return 'TOURNAMENT COMPLETE';
 }
 
+function makeTransferPortal(cc, rng) {
+  const usedNames = collectNames(cc.league);
+  const rivals = cc.league.teams.filter((team) => team.id !== cc.teamId);
+  const transfers = [];
+  for (let i = 0; i < 4; i++) {
+    const player = makePlayer(rng, {
+      division: cc.division,
+      prestige: rng.int(2, 4),
+      year: rng.pick(['SO', 'JR']),
+      usedNames
+    });
+    const multiplier = cc.division === 1 ? 1 : cc.division === 2 ? 0.72 : 0.5;
+    player.ask = Math.max(3000, Math.round(((player.ovr * 150 + player.stars * 1000) * multiplier) / 1000) * 1000);
+    player.transfer = true;
+    player.transferFrom = rng.pick(rivals).short;
+    player.bio = `TRANSFER · ${player.year} · ${player.archetype} · ${player.hometown}`;
+    transfers.push(player);
+  }
+  return transfers;
+}
+
 export function coachFinishSeason(save, cc) {
   const rng = makeRng(randomSeed());
   const team = userTeam(cc);
@@ -613,9 +1026,10 @@ export function coachFinishSeason(save, cc) {
   const t = cc.tournament;
   const champion = t ? t.champion : null;
   const champ = champion === cc.teamId;
+  const championTeam = cc.league.teams.find((candidate) => candidate.id === champion);
   const rows = standings(cc.league);
   const regFinish = rows.findIndex((r) => r.team.id === cc.teamId) + 1;
-  const awards = cc.awards || computeLeagueAwards(cc.league, cc.teamId);
+  const awards = computeLeagueAwards(cc.league, cc.teamId);
   const finishText = tournamentFinish(t, cc.teamId);
 
   cc.nilBudget +=
@@ -623,6 +1037,26 @@ export function coachFinishSeason(save, cc) {
     cc.record.w * Math.round(info.winBonus * 0.5) +
     (champ ? info.champBonus : 0);
   if (champ && team.prestige < 5) team.prestige += 1;
+
+  const startingPlayers = new Set(cc.lineup || []);
+  const projectedRoster = team.roster.filter((player) => player.year !== 'SR');
+  const departureLimit = Math.min(2, Math.max(0, projectedRoster.length - 8));
+  const unhappyCandidates = projectedRoster
+    .filter((player) => !startingPlayers.has(player.id))
+    .sort((a, b) => b.ovr - a.ovr);
+  const unhappyDepartures = [];
+  for (const player of unhappyCandidates) {
+    if (unhappyDepartures.length >= departureLimit) break;
+    const chance = 0.2 + (player.ovr >= teamOverall(team) - 2 ? 0.22 : 0) + (cc.record.l > cc.record.w ? 0.2 : 0);
+    if (rng.chance(chance)) unhappyDepartures.push(player);
+  }
+  if (!unhappyDepartures.length && departureLimit > 0 && cc.record.l > cc.record.w && unhappyCandidates.length) {
+    unhappyDepartures.push(unhappyCandidates[0]);
+  }
+  const departureIds = new Set(unhappyDepartures.map((player) => player.id));
+  team.roster = team.roster.filter((player) => !departureIds.has(player.id));
+  const departures = unhappyDepartures.map((player) => ({ name: player.name, reason: 'LOW PLAYING TIME' }));
+  const transfers = makeTransferPortal(cc, rng);
 
   const entry = {
     season: cc.seasonNumber,
@@ -633,10 +1067,15 @@ export function coachFinishSeason(save, cc) {
     regFinish: `#${regFinish} OF 12`,
     tournament: finishText,
     champion: champion ? teamName(cc, champion) : null,
+    championId: champion,
     poty: awards.poty,
+    freshman: awards.freshman,
     coty: awards.coty,
+    cotyTeamId: awards.cotyTeamId,
     userCoty: awards.userCoty,
-    allDivision: awards.allDivision
+    allDivision: awards.allDivision,
+    allDivisionFirst: awards.allDivisionFirst,
+    allDivisionSecond: awards.allDivisionSecond
   };
   cc.history.push(entry);
 
@@ -647,49 +1086,166 @@ export function coachFinishSeason(save, cc) {
     regFinish: entry.regFinish,
     tournament: entry.tournament,
     champion: entry.champion,
+    championId: entry.championId,
     poty: awards.poty,
+    freshman: awards.freshman,
     coty: awards.coty,
     userCoty: awards.userCoty,
     allDivision: awards.allDivision,
-    nilBudget: cc.nilBudget
+    allDivisionFirst: awards.allDivisionFirst,
+    allDivisionSecond: awards.allDivisionSecond,
+    nilBudget: cc.nilBudget,
+    departures,
+    portalCount: transfers.length
   };
+  cc.awardsCeremony = {
+    mode: 'coach',
+    season: cc.seasonNumber,
+    division: cc.division,
+    teamName: team.name,
+    record: entry.record,
+    awards,
+    champion: championTeam
+      ? { id: championTeam.id, name: championTeam.name, short: championTeam.short, colors: [...championTeam.colors] }
+      : null
+  };
+  cc.awardsCeremonyPending = true;
+  if (championTeam) {
+    archiveChampion(save, {
+      mode: 'coach',
+      career: cc,
+      champion: championTeam,
+      record: `${championTeam.record.w}-${championTeam.record.l}`,
+      awards
+    });
+  }
 
-  resetLeagueForNewSeason(cc.league, rng);
+  resetLeagueForNewSeason(cc.league, rng, { deferFillTeamId: cc.teamId });
   const newTeam = userTeam(cc);
+  const usedNames = collectNames(cc.league);
+  while (newTeam.roster.length < 8) {
+    newTeam.roster.push(makePlayer(rng, { division: cc.division, prestige: newTeam.prestige, year: 'FR', usedNames, teamId: cc.teamId }));
+  }
   cc.week = 0;
-  cc.phase = 'regular';
+  cc.phase = 'offseason';
   cc.tournament = null;
   cc.record = { w: 0, l: 0 };
   cc.trainedWeek = -1;
   cc.seasonNumber += 1;
   cc.lineup = autoLineup(newTeam);
   cc.recruits = makeRecruits(rng, cc.division, newTeam.prestige, 8, collectNames(cc.league));
+  ensureRecruitBattles(cc);
+  cc.offseason = { transfers, departures, targetRoster: 10 };
   cc.awards = null;
   cc.updatedAt = Date.now();
   return cc.recap;
 }
 
-export function coachSignRecruit(save, cc, recruitId) {
-  const team = userTeam(cc);
-  const idx = cc.recruits.findIndex((r) => r.id === recruitId);
-  if (idx < 0) return { ok: false, msg: 'Recruit not found' };
-  const r = cc.recruits[idx];
-  if (team.roster.length >= 12) return { ok: false, msg: 'Roster full — release a player first' };
-  if (cc.nilBudget < r.ask) return { ok: false, msg: 'Not enough NIL budget' };
+export function coachBidRecruit(cc, recruitId) {
+  ensureRecruitBattles(cc);
+  const recruit = (cc.recruits || []).find((candidate) => candidate.id === recruitId);
+  if (!recruit) return { ok: false, msg: 'Recruit not found' };
+  if (userTeam(cc).roster.length >= 12) return { ok: false, msg: 'Roster full — release a player first' };
+  if (recruit.battle.interest >= 100) return { ok: false, msg: 'Your interest is already maxed out for this recruit' };
+  const cost = recruitBidCost(recruit);
+  if (cc.nilBudget < cost) return { ok: false, msg: 'Not enough NIL budget for another offer' };
+  cc.nilBudget -= cost;
+  recruit.battle.extraOffer += cost;
+  recruit.battle.interest = clamp(recruit.battle.interest + 20, 0, 100);
+  cc.updatedAt = Date.now();
+  return { ok: true, msg: `Added $${Math.round(cost / 1000)}K to your NIL offer.` };
+}
 
-  const price = r.ask;
+export function coachPromiseRecruit(cc, recruitId) {
+  ensureRecruitBattles(cc);
+  const recruit = (cc.recruits || []).find((candidate) => candidate.id === recruitId);
+  if (!recruit) return { ok: false, msg: 'Recruit not found' };
+  if (userTeam(cc).roster.length >= 12) return { ok: false, msg: 'Roster full — release a player first' };
+  if (recruit.battle.startingPromise) return { ok: false, msg: 'You already promised this recruit a starting role' };
+  recruit.battle.startingPromise = true;
+  recruit.battle.interest = clamp(recruit.battle.interest + 25, 0, 100);
+  cc.updatedAt = Date.now();
+  return { ok: true, msg: 'Starting role promised — honor it when the recruit signs.' };
+}
+
+export function coachSignRecruit(save, cc, recruitId) {
+  ensureRecruitBattles(cc);
+  const team = userTeam(cc);
+  const idx = (cc.recruits || []).findIndex((recruit) => recruit.id === recruitId);
+  if (idx < 0) return { ok: false, msg: 'Recruit not found' };
+  const recruit = cc.recruits[idx];
+  if (team.roster.length >= 12) return { ok: false, msg: 'Roster full — release a player first' };
+  if (cc.nilBudget < recruit.ask) return { ok: false, msg: 'Not enough NIL budget' };
+  if (!canCommitRecruit(cc, recruit)) return { ok: false, msg: 'Build more interest and pass the rival programs to win this recruit.' };
+
+  const price = recruit.ask;
+  const promisedStarter = recruit.battle.startingPromise;
   cc.nilBudget -= price;
   cc.recruits.splice(idx, 1);
-  delete r.ask;
-  delete r.recruit;
-  r.year = 'FR';
-  r.stats = emptyStats();
-  r.teamId = cc.teamId;
-  r.signedSeason = cc.seasonNumber;
-  r.bio = `Signed Year ${cc.seasonNumber} · ${r.stars}★ · ${r.archetype} · ${r.hometown}`;
-  team.roster.push(r);
+  delete recruit.ask;
+  delete recruit.recruit;
+  delete recruit.battle;
+  recruit.year = 'FR';
+  recruit.stats = emptyStats();
+  recruit.teamId = cc.teamId;
+  recruit.signedSeason = cc.seasonNumber;
+  recruit.bio = `Signed Year ${cc.seasonNumber} · ${recruit.stars}★ · ${recruit.archetype} · ${recruit.hometown}`;
+  team.roster.push(recruit);
+
+  if (promisedStarter) {
+    const lineup = (cc.lineup || []).filter((id) => team.roster.some((player) => player.id === id)).slice(0, 5);
+    while (lineup.length < 5) {
+      const next = team.roster.find((player) => !lineup.includes(player.id));
+      if (!next) break;
+      lineup.push(next.id);
+    }
+    let weakest = 0;
+    for (let i = 1; i < lineup.length; i++) {
+      const player = team.roster.find((candidate) => candidate.id === lineup[i]);
+      const weakPlayer = team.roster.find((candidate) => candidate.id === lineup[weakest]);
+      if (player && weakPlayer && player.ovr < weakPlayer.ovr) weakest = i;
+    }
+    lineup[weakest] = recruit.id;
+    cc.lineup = lineup;
+  } else if (!cc.lineup || cc.lineup.length !== 5) {
+    cc.lineup = autoLineup(team);
+  }
   cc.updatedAt = Date.now();
-  return { ok: true, msg: `${r.name} signed for $${Math.round(price / 1000)}K NIL!` };
+  return { ok: true, msg: `${recruit.name} committed for $${Math.round(price / 1000)}K NIL${promisedStarter ? ' with a starting role' : ''}!` };
+}
+
+export function coachSignTransfer(cc, transferId) {
+  if (cc.phase !== 'offseason' || !cc.offseason) return { ok: false, msg: 'The transfer portal is closed' };
+  const team = userTeam(cc);
+  const idx = cc.offseason.transfers.findIndex((player) => player.id === transferId);
+  if (idx < 0) return { ok: false, msg: 'Transfer no longer available' };
+  if (team.roster.length >= 12) return { ok: false, msg: 'Roster full — no more portal spots' };
+  const transfer = cc.offseason.transfers[idx];
+  if (cc.nilBudget < transfer.ask) return { ok: false, msg: 'Not enough NIL budget for this transfer' };
+  cc.nilBudget -= transfer.ask;
+  cc.offseason.transfers.splice(idx, 1);
+  delete transfer.ask;
+  delete transfer.transfer;
+  delete transfer.transferFrom;
+  transfer.teamId = cc.teamId;
+  transfer.signedSeason = cc.seasonNumber;
+  transfer.stats = emptyStats();
+  transfer.bio = `TRANSFER · ${transfer.year} · ${transfer.archetype} · ${transfer.hometown}`;
+  team.roster.push(transfer);
+  if (!cc.lineup || cc.lineup.length !== 5) cc.lineup = autoLineup(team);
+  cc.updatedAt = Date.now();
+  return { ok: true, msg: `${transfer.name} signed from the transfer portal.` };
+}
+
+export function coachStartNextSeason(cc) {
+  if (cc.phase !== 'offseason') return false;
+  cc.phase = 'regular';
+  cc.offseason = null;
+  cc.week = 0;
+  cc.league.week = 0;
+  if (!cc.lineup || cc.lineup.length !== 5) cc.lineup = autoLineup(userTeam(cc));
+  cc.updatedAt = Date.now();
+  return true;
 }
 
 export function coachReleasePlayer(save, cc, playerId) {
@@ -720,8 +1276,16 @@ export function coachSwapStarter(cc, slot, playerId) {
 
 export function coachTrain(cc, focus) {
   if (cc.trainedWeek === cc.week) return { ok: false, msg: 'Already trained this week' };
+  ensureCoachFacilities(cc);
   const rng = makeRng(randomSeed());
   const team = userTeam(cc);
+  const trainingBonus = {
+    shooting: cc.facilities.shootingGym,
+    bigs: cc.facilities.weightRoom,
+    conditioning: cc.facilities.weightRoom,
+    defense: cc.facilities.filmRoom,
+    film: cc.facilities.filmRoom
+  }[focus] || 0;
   let boosted = 0;
   for (const p of team.roster) {
     let targets = [];
@@ -735,7 +1299,7 @@ export function coachTrain(cc, focus) {
 
     for (const a of targets) {
       if (p.attrs[a] < 95) {
-        const gain = 1 + (rng.chance(0.15) ? 1 : 0);
+        const gain = 1 + (rng.chance(0.15) ? 1 : 0) + trainingBonus;
         p.attrs[a] = Math.min(95, p.attrs[a] + gain);
         boosted += 1;
       }

@@ -4,13 +4,14 @@
 import { buildTextures, addBadge } from '../art.js';
 import { haptic } from '../haptics.js';
 import { unlockAudio, sfx } from '../audio.js';
-import { drawArena } from '../court.js';
+import { drawArena, TOURNAMENT_COLORS, TOURNAMENT_PALETTE } from '../court.js';
 import {
   COLORS,
   C,
   makeText,
   makeButton,
   addPanel,
+  drawBar,
   contentFrame,
   fmt1,
   bindResizeRestart,
@@ -34,17 +35,36 @@ export class GameResultScene extends Phaser.Scene {
     const res = this.res;
     const { w, h } = setupViewport(this);
     const { cx, x: ix, right, innerW } = contentFrame(w);
+    const tournamentRound = !!res.tournamentRound;
+    const panelAccent = tournamentRound ? TOURNAMENT_PALETTE.gold : C.gold;
+    const titleColor = tournamentRound ? TOURNAMENT_COLORS[1] : COLORS.gold;
+    const tournamentPanel = tournamentRound
+      ? { fill: 0x15112b, strokeColor: TOURNAMENT_PALETTE.wallLight }
+      : {};
 
     this.gfx = this.add.graphics().setDepth(0);
-    drawArena(this.gfx, w, h, { floorTop: 0.16 });
+    drawArena(this.gfx, w, h, {
+      floorTop: 0.16,
+      teamColors: tournamentRound ? TOURNAMENT_COLORS : res.teamColors,
+      fanColors: res.arenaColors || res.teamColors,
+      palette: tournamentRound ? TOURNAMENT_PALETTE : undefined
+    });
 
     const win = !!res.win;
     haptic('buzzer');
     sfx('buzzer');
 
     // Title
-    makeText(this, w / 2, 22, res.weekLabel || 'FINAL', 11, COLORS.gold, { origin: 0.5, depth: 4 });
-    makeText(this, w / 2, 40, res.mode === 'player' ? 'FINAL SCORE' : 'FINAL', 19, COLORS.cream, {
+    if (tournamentRound) {
+      addPanel(this, cx, 4, contentFrame(w).cw, 48, {
+        depth: 2,
+        fill: 0x15112b,
+        accentColor: TOURNAMENT_PALETTE.gold,
+        strokeColor: TOURNAMENT_PALETTE.wallLight
+      });
+    }
+    makeText(this, w / 2, 16, res.weekLabel || 'FINAL', 11, titleColor, { origin: 0.5, depth: 4 });
+    makeText(this, w / 2, 43, res.mode === 'player' ? 'FINAL SCORE' : 'FINAL', 19, COLORS.cream, {
       origin: 0.5,
       depth: 4
     });
@@ -52,15 +72,15 @@ export class GameResultScene extends Phaser.Scene {
     // Scoreboard panel
     const panelW = contentFrame(w).cw;
     const sbY = 60;
-    const sbH = 116;
-    addPanel(this, cx, sbY, panelW, sbH, { depth: 2 });
+    const sbH = tournamentRound ? 158 : 116;
+    addPanel(this, cx, sbY, panelW, sbH, { depth: 2, accentColor: panelAccent, ...tournamentPanel });
     const leftTeam = { colors: res.teamColors || ['#e8792b', '#f3e3c8'], short: res.teamShort || 'YOU' };
     const rightTeam = { colors: res.oppColors || ['#1d4e89', '#f5f5f5'], short: res.oppShort || 'OPP' };
 
     makeText(this, ix, sbY + 14, leftTeam.short, 22, COLORS.cream, { depth: 4 });
     makeText(this, ix, sbY + 42, res.teamName || '', 8, COLORS.muted, { depth: 4, wrap: 108, regular: true });
-    makeText(this, right, sbY + 14, rightTeam.short, 22, COLORS.cream, { origin: 1, depth: 4 });
-    makeText(this, right, sbY + 42, res.oppName || '', 8, COLORS.muted, { origin: 1, depth: 4, wrap: 108, regular: true });
+    makeText(this, right, sbY + 14, rightTeam.short, 22, COLORS.cream, { originX: 1, originY: 0, depth: 4 });
+    makeText(this, right, sbY + 42, res.oppName || '', 8, COLORS.muted, { originX: 1, originY: 0, depth: 4, wrap: 108, regular: true });
 
     const scoreA = makeText(this, w / 2 - 34, sbY + 54, '0', 38, COLORS.cream, { origin: 0.5, depth: 4 });
     makeText(this, w / 2, sbY + 54, '-', 28, COLORS.muted, { origin: 0.5, depth: 4 });
@@ -71,6 +91,22 @@ export class GameResultScene extends Phaser.Scene {
     const awayBadgeId = `ra-${res.oppShort || 'away'}-${String(rightTeam.colors[0] || '').replace('#', '')}`;
     addBadge(this, w / 2 - 44, badgeY, { id: homeBadgeId, short: leftTeam.short, colors: leftTeam.colors }, 30, 4);
     addBadge(this, w / 2 + 44, badgeY, { id: awayBadgeId, short: rightTeam.short, colors: rightTeam.colors }, 30, 4);
+
+    if (tournamentRound) {
+      const pressure = Math.max(0, Math.min(100, Math.round(res.pressure || 0)));
+      const penalty = Math.max(0, Math.round(res.pressurePenalty || 0));
+      makeText(this, ix, sbY + 120, `PRESSURE ${pressure}`, 9, titleColor, { depth: 4 });
+      makeText(
+        this,
+        right,
+        sbY + 120,
+        penalty ? `OFFENSE −${penalty} THIS GAME` : 'NO OFFENSE PENALTY',
+        8,
+        COLORS.cream,
+        { originX: 1, originY: 0, depth: 4 }
+      );
+      drawBar(this, ix, sbY + 139, innerW, 8, pressure / 100, TOURNAMENT_PALETTE.orange, { depth: 4, bg: 0x281d3d });
+    }
 
     const stamp = makeText(this, w / 2, sbY + sbH - 2, win ? 'WIN' : 'LOSS', 16, win ? '#51cf66' : '#ff6b6b', {
       origin: 0.5,
@@ -111,7 +147,7 @@ export class GameResultScene extends Phaser.Scene {
 
     let y = sbY + sbH + 12;
 
-    if (res.mode === 'player' && res.line) {
+    if (res.mode === 'player' && res.line && !res.tournamentRound) {
       const line = res.line;
       const cardH = 126;
       addPanel(this, cx, y, panelW, cardH, { depth: 2 });
@@ -144,10 +180,12 @@ export class GameResultScene extends Phaser.Scene {
       y += cardH + 10;
     } else if (res.box && res.box.length) {
       // Box score table
-      const rows = res.box.slice(0, 10);
-      const rowH = Math.max(18, Math.min(23, Math.floor((h - y - 150) / Math.max(1, rows.length))));
+      const rows = res.box.slice(0, tournamentRound ? 8 : 10);
+      const userRow = res.box.find((player) => player.id === 'user');
+      if (userRow && !rows.some((player) => player.id === 'user')) rows[rows.length - 1] = userRow;
+      const rowH = Math.max(18, Math.min(tournamentRound ? 18 : 23, Math.floor((h - y - 150) / Math.max(1, rows.length))));
       const tableH = 24 + rows.length * rowH + 8;
-      addPanel(this, cx, y, panelW, tableH, { depth: 2 });
+      addPanel(this, cx, y, panelW, tableH, { depth: 2, accentColor: panelAccent, ...tournamentPanel });
       const cols = [
         ['MIN', 0.56],
         ['PTS', 0.65],
@@ -156,28 +194,40 @@ export class GameResultScene extends Phaser.Scene {
         ['STL', 0.92],
         ['BLK', 1.0]
       ];
-      makeText(this, ix, y + 8, 'PLAYER', 9, COLORS.gold, { depth: 4 });
+      makeText(this, ix, y + 8, 'PLAYER', 9, titleColor, { depth: 4 });
       cols.forEach(([label, frac]) => {
-        makeText(this, ix + innerW * frac, y + 8, label, 9, COLORS.gold, { origin: 1, depth: 4 });
+        makeText(this, ix + innerW * frac, y + 8, label, 9, titleColor, { originX: 1, originY: 0, depth: 4 });
       });
       const topScorer = rows.reduce((a, b) => (b.pts > a.pts ? b : a), rows[0]);
       rows.forEach((p, i) => {
         const ry = y + 24 + i * rowH;
-        const col = p === topScorer ? COLORS.gold : COLORS.cream;
-        makeText(this, ix, ry, `${p.name}`, 9, col, { depth: 4 });
-        makeText(this, ix + innerW * 0.56, ry, String(p.min), 9, col, { origin: 1, depth: 4 });
-        makeText(this, ix + innerW * 0.65, ry, String(p.pts), 9, col, { origin: 1, depth: 4 });
-        makeText(this, ix + innerW * 0.74, ry, String(p.reb), 9, col, { origin: 1, depth: 4 });
-        makeText(this, ix + innerW * 0.83, ry, String(p.ast), 9, col, { origin: 1, depth: 4 });
-        makeText(this, ix + innerW * 0.92, ry, String(p.stl), 9, col, { origin: 1, depth: 4 });
-        makeText(this, ix + innerW, ry, String(p.blk), 9, col, { origin: 1, depth: 4 });
+        const col = p.id === 'user' ? COLORS.sky : p === topScorer ? COLORS.gold : COLORS.cream;
+        makeText(this, ix, ry, `${p.id === 'user' ? 'YOU · ' : ''}${p.name}`, 9, col, { depth: 4 });
+        makeText(this, ix + innerW * 0.56, ry, String(p.min), 9, col, { originX: 1, originY: 0, depth: 4 });
+        makeText(this, ix + innerW * 0.65, ry, String(p.pts), 9, col, { originX: 1, originY: 0, depth: 4 });
+        makeText(this, ix + innerW * 0.74, ry, String(p.reb), 9, col, { originX: 1, originY: 0, depth: 4 });
+        makeText(this, ix + innerW * 0.83, ry, String(p.ast), 9, col, { originX: 1, originY: 0, depth: 4 });
+        makeText(this, ix + innerW * 0.92, ry, String(p.stl), 9, col, { originX: 1, originY: 0, depth: 4 });
+        makeText(this, ix + innerW, ry, String(p.blk), 9, col, { originX: 1, originY: 0, depth: 4 });
       });
       y += tableH + 10;
     }
 
+    if (res.championship) {
+      const bonusK = Math.round((res.championshipBonus || 0) / 1000);
+      addPanel(this, cx, y, panelW, 54, { depth: 2, fill: tournamentRound ? 0x15112b : C.panel2, accentColor: panelAccent, ...tournamentPanel });
+      makeText(this, w / 2, y + 8, 'DIVISION CHAMPIONSHIP BANNER', 12, titleColor, { origin: 0.5, depth: 4 });
+      makeText(this, w / 2, y + 31, `${res.teamName} · NIL TITLE BONUS +$${bonusK}K`, 9, COLORS.cream, { origin: 0.5, depth: 4 });
+      y += 62;
+    }
+
     // Note / awards
     if (res.note) {
-      const noteText = makeText(this, w / 2, y, res.note, 11, COLORS.gold, {
+      if (tournamentRound) {
+        const notePanelH = Math.max(42, String(res.note).split('\n').length * 16 + 12);
+        addPanel(this, cx, y - 5, panelW, notePanelH, { depth: 2, accentColor: panelAccent, ...tournamentPanel });
+      }
+      const noteText = makeText(this, w / 2, y, res.note, 11, titleColor, {
         origin: 0.5,
         align: 'center',
         wrap: innerW,
@@ -187,7 +237,7 @@ export class GameResultScene extends Phaser.Scene {
       noteText.setOrigin(0.5, 0);
     }
 
-    makeButton(this, w / 2, h - 40, 'CONTINUE ›', () => this.continueOn(), 'green', {
+    makeButton(this, w / 2, h - 40, 'CONTINUE ›', () => this.continueOn(), tournamentRound ? 'gold' : 'green', {
       size: 17,
       padX: 26,
       padY: 11,
@@ -234,6 +284,10 @@ export class GameResultScene extends Phaser.Scene {
     unlockAudio();
     haptic('tick');
     sfx('click');
+    if (mode === 'player' && this.res.seasonEnd) {
+      this.scene.start('Awards', { mode: 'player' });
+      return;
+    }
     this.scene.start(mode === 'player' ? 'Player' : 'Coach', { tab: 'season' });
   }
 }

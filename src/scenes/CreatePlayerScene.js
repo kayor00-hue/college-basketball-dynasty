@@ -57,7 +57,8 @@ export class CreatePlayerScene extends Phaser.Scene {
     this.zoom = zoom;
 
     this.gfx = this.add.graphics().setDepth(0);
-    drawArena(this.gfx, w, h, { floorTop: 0.16 });
+    const selectedTeam = this.selectedSchool ? TEAM_BY_ID[this.selectedSchool] : null;
+    drawArena(this.gfx, w, h, { floorTop: 0.16, teamColors: selectedTeam && selectedTeam.colors, teamShort: selectedTeam && selectedTeam.short });
 
     if (this.step === 1) this.buildStepOne(w, h);
     else this.buildStepTwo(w, h);
@@ -123,13 +124,13 @@ export class CreatePlayerScene extends Phaser.Scene {
     el.style.transform = `translate(-50%, -50%) scale(${this.zoom})`;
     this.inputEl = el;
 
-    makeButton(this, w / 2, y + 8, 'RANDOM NAME', () => this.rerollName(), 'ghost', {
+    makeButton(this, w / 2, y + 18, 'RANDOM NAME', () => this.rerollName(), 'ghost', {
       size: 11,
       padX: 10,
       padY: 6,
       depth: 4
     });
-    y += 28;
+    y += 34;
 
     makeText(this, ix, y, 'POSITION', 10, COLORS.muted, { depth: 3 });
     y += 14;
@@ -146,7 +147,7 @@ export class CreatePlayerScene extends Phaser.Scene {
     makeText(this, ix, y, 'SKIN TONE', 10, COLORS.muted, { depth: 3 });
     y += 12;
     const swGap = 10;
-    const swW = (innerW - swGap * 3) / 4;
+    const swW = (innerW - swGap * (SKINS.length - 1)) / SKINS.length;
     SKINS.forEach((col, i) => {
       const sx = ix + swW / 2 + i * (swW + swGap);
       const circle = this.add

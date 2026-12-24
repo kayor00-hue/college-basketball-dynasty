@@ -40,7 +40,8 @@ export class CoachSetupScene extends Phaser.Scene {
     unlockAudio();
     const { w, h } = setupViewport(this);
     this.gfx = this.add.graphics().setDepth(0);
-    drawArena(this.gfx, w, h, { floorTop: 0.14 });
+    const selectedTeam = this.division ? teamsByDivision(this.division).find((team) => team.id === this.selected) : null;
+    drawArena(this.gfx, w, h, { floorTop: 0.14, teamColors: selectedTeam && selectedTeam.colors, teamShort: selectedTeam && selectedTeam.short });
 
     if (!this.division) this.buildDivisionPick(w, h);
     else this.buildProgramPick(w, h);

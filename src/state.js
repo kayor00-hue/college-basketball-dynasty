@@ -6,7 +6,12 @@ export function defaultSave() {
   return {
     player: null,
     coach: null,
-    settings: { muted: false },
+    settings: { muted: false, matchHighlights: true, quickTimeEvents: false },
+    recordBook: {
+      singleGame: { pts: null, reb: null, ast: null, stl: null, blk: null },
+      careerTotals: {},
+      champions: []
+    },
     lastMode: null
   };
 }
@@ -20,7 +25,16 @@ export function loadSave() {
     return {
       ...defaultSave(),
       ...data,
-      settings: { ...defaultSave().settings, ...(data.settings || {}) }
+      settings: { ...defaultSave().settings, ...(data.settings || {}) },
+      recordBook: {
+        ...defaultSave().recordBook,
+        ...(data.recordBook || {}),
+        singleGame: { ...defaultSave().recordBook.singleGame, ...((data.recordBook && data.recordBook.singleGame) || {}) },
+        careerTotals: data.recordBook && data.recordBook.careerTotals && typeof data.recordBook.careerTotals === 'object'
+          ? data.recordBook.careerTotals
+          : {},
+        champions: data.recordBook && Array.isArray(data.recordBook.champions) ? data.recordBook.champions : []
+      }
     };
   } catch (e) {
     return defaultSave();
