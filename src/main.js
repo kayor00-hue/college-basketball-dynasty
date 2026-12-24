@@ -1,7 +1,13 @@
 // Entry point: the Phaser game configuration and nothing else. Gameplay lives
 // in scenes under src/scenes/.
 
-import { BootScene } from './scenes/BootScene.js';
+import { MenuScene } from './scenes/MenuScene.js';
+import { CreatePlayerScene } from './scenes/CreatePlayerScene.js';
+import { PlayerCareerScene } from './scenes/PlayerCareerScene.js';
+import { CoachSetupScene } from './scenes/CoachSetupScene.js';
+import { CoachCareerScene } from './scenes/CoachCareerScene.js';
+import { GameResultScene } from './scenes/GameResultScene.js';
+import { SettingsScene } from './scenes/SettingsScene.js';
 import { themeValue } from './theme.js';
 
 // On window so the running game can be inspected from outside the module graph.
@@ -9,6 +15,7 @@ window.game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'stage',
   backgroundColor: themeValue('--bg'),
+  pixelArt: true,
 
   scale: {
     // The panel can be any shape, a phone's or a wide window's, and can change
@@ -19,8 +26,7 @@ window.game = new Phaser.Game({
     autoCenter: Phaser.Scale.CENTER_BOTH
   },
 
-  // Arcade physics is set up but idle: gravity is zero until a scene asks for
-  // it, so a game that does not need physics pays nothing for it being here.
+  // No physics is needed for the management simulation; gravity stays zero.
   physics: {
     default: 'arcade',
     arcade: {
@@ -30,11 +36,10 @@ window.game = new Phaser.Game({
   },
 
   input: {
-    // Phaser tracks one pointer by default, which silently breaks on-screen
-    // controls: holding a direction pad and tapping jump is two fingers down
-    // at once, and the second tap would never register.
+    // Phaser tracks one pointer by default, which silently breaks multi-touch
+    // input; keep three active pointers.
     activePointers: 3
   },
 
-  scene: [BootScene]
+  scene: [MenuScene, CreatePlayerScene, PlayerCareerScene, CoachSetupScene, CoachCareerScene, GameResultScene, SettingsScene]
 });
