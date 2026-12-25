@@ -71,6 +71,14 @@ export class PlayerCareerScene extends Phaser.Scene {
       this.scene.start('Awards', { mode: 'player' });
       return;
     }
+    if (pc.draftResultPending && pc.draftResult) {
+      this.scene.start('CareerDecision', { view: 'draft' });
+      return;
+    }
+    if (pc.decisionPending) {
+      this.scene.start('CareerDecision', { view: 'decision' });
+      return;
+    }
     this.save = save;
     this.pc = pc;
     this.postseason = pc.phase === 'tournament' && !!pc.tournament;
@@ -608,7 +616,10 @@ export class PlayerCareerScene extends Phaser.Scene {
       },
       { pts: 0, reb: 0, ast: 0 }
     );
-    makeText(this, w / 2, y + 50, `${pc.player.name} · ${pc.player.pos} · ${pc.history.length} SEASONS`, 11, COLORS.cream, {
+    const careerLine = pc.draftResult
+      ? `${pc.player.name} · ${pc.player.pos} · DRAFT PICK #${pc.draftResult.pick}`
+      : `${pc.player.name} · ${pc.player.pos} · ${pc.history.length} SEASONS`;
+    makeText(this, w / 2, y + 50, careerLine, 11, COLORS.cream, {
       origin: 0.5,
       depth: 4
     });
@@ -730,7 +741,7 @@ export class PlayerCareerScene extends Phaser.Scene {
 
     const entries = [...pc.history].reverse().slice(0, 4);
     entries.forEach((hEntry) => {
-      const historyLine = [hEntry.tournament, ...hEntry.awards].filter(Boolean).join(' · ') || 'NO AWARDS';
+      const historyLine = [hEntry.tournament, ...hEntry.awards, hEntry.decision].filter(Boolean).join(' · ') || 'NO AWARDS';
       addPanel(this, cx, y, panelW, 86, { depth: 2 });
       makeText(this, ix, y + 8, `YEAR ${hEntry.season} (${hEntry.year}) · ${hEntry.teamName}`, 11, COLORS.cream, { depth: 4 });
       makeText(this, right, y + 8, `${hEntry.record} · ${hEntry.finish}`, 10, COLORS.gold, { origin: 1, depth: 4 });

@@ -10,6 +10,7 @@ import { HighlightsScene } from './scenes/HighlightsScene.js';
 import { GameResultScene } from './scenes/GameResultScene.js';
 import { SettingsScene } from './scenes/SettingsScene.js';
 import { AwardsScene } from './scenes/AwardsScene.js';
+import { CareerDecisionScene } from './scenes/CareerDecisionScene.js';
 import { themeValue } from './theme.js';
 import { RENDER_SCALE } from './ui.js';
 
@@ -53,7 +54,7 @@ window.game = new Phaser.Game({
     activePointers: 3
   },
 
-  scene: [MenuScene, CreatePlayerScene, PlayerCareerScene, CoachSetupScene, CoachCareerScene, HighlightsScene, GameResultScene, SettingsScene, AwardsScene]
+  scene: [MenuScene, CreatePlayerScene, PlayerCareerScene, CoachSetupScene, CoachCareerScene, HighlightsScene, GameResultScene, SettingsScene, AwardsScene, CareerDecisionScene]
 });
 
 window.addEventListener('resize', () => {

@@ -316,6 +316,6 @@ export class AwardsScene extends Phaser.Scene {
     unlockAudio();
     haptic('tick');
     sfx('click');
-    this.scene.start(this.mode === 'coach' ? 'Coach' : 'Player', { tab: 'season' });
+    this.scene.start(this.mode === 'coach' ? 'Coach' : 'CareerDecision', { tab: 'season', view: 'decision' });
   }
 }

@@ -1,7 +1,7 @@
 // Career flow: creating careers, playing games, training, recruiting,
 // seasons, tournaments, awards and progression.
 
-import { TEAM_BY_ID, teamsByDivision } from '../data/teams.js';
+import { TEAM_BY_ID, TEAMS, teamsByDivision } from '../data/teams.js';
 import {
   POSITIONS,
   ATTRS,
@@ -237,6 +237,11 @@ export function createPlayerCareer(save, { name, pos, look, teamId, seed }) {
     awards: [],
     awardsCeremony: null,
     awardsCeremonyPending: false,
+    decisionPending: false,
+    transferOffers: [],
+    draftResult: null,
+    draftResultPending: false,
+    careerExit: null,
     careerOver: false
   };
   save.player = pc;
@@ -562,8 +567,100 @@ function buildPlayerSeasonNote(seasonEnd) {
   bits.push(`TOURNAMENT: ${seasonEnd.entry.tournament}`);
   if (seasonEnd.champion) bits.push(`CHAMPIONSHIP NIL BONUS +$${Math.round(seasonEnd.championBonus / 1000)}K`);
   if (seasonEnd.awards.length) bits.push(`AWARDS: ${seasonEnd.awards.join(' · ')}`);
-  if (seasonEnd.careerOver) bits.push('COLLEGE CAREER COMPLETE');
+  if (seasonEnd.finalYear) bits.push('FINAL COLLEGE SEASON · OFFSEASON DECISION NEXT');
   return bits.join('\n');
+}
+
+function generatePlayerTransferOffers(pc, rng, averages, awards = []) {
+  const ovr = playerOvr(pc);
+  const reputation = clamp(Number(pc.player.reputation) || 0, 0, 100);
+  const performance =
+    averages.ppg * 0.9 +
+    averages.rpg * 0.35 +
+    averages.apg * 0.5 +
+    averages.spg * 0.4 +
+    averages.bpg * 0.4 +
+    awards.length * 2.5;
+  const marketScore = ovr * 0.72 + reputation * 0.18 + performance;
+  const targetDivision = marketScore >= 81 ? 1 : marketScore >= 65 ? 2 : 3;
+  const targetPrestige = clamp(Math.round((ovr - 40) / 14 + reputation / 45 + performance / 20), 1, 5);
+  const divisionOrder = [targetDivision, Math.min(3, targetDivision + 1), Math.max(1, targetDivision - 1)];
+  const selected = new Set([pc.teamId]);
+  const offers = [];
+
+  for (const division of divisionOrder) {
+    const candidates = TEAMS.filter((team) => team.division === division && !selected.has(team.id));
+    const ranked = candidates
+      .map((team) => ({
+        team,
+        score: -Math.abs(team.prestige - targetPrestige) * 3 + rng.range(-2, 2)
+      }))
+      .sort((a, b) => b.score - a.score);
+    const program = ranked.length ? ranked[0].team : null;
+    if (!program) continue;
+    selected.add(program.id);
+
+    const depthEstimate = DIVISION_INFO[program.division].base + (program.prestige - 3) * 3 + 12;
+    const roleGap = ovr - depthEstimate;
+    const projectedRole = roleGap >= 9
+      ? 'PROJECTED STARTER'
+      : roleGap >= 3
+        ? 'STARTING BATTLE'
+        : roleGap >= -5
+          ? 'ROTATION ROLE'
+          : 'DEVELOPMENT ROLE';
+    const basePackage =
+      ovr * 450 +
+      reputation * 220 +
+      averages.ppg * 900 +
+      averages.rpg * 450 +
+      averages.apg * 600 +
+      awards.length * 4500 +
+      program.prestige * 3500;
+    const divisionMultiplier = program.division === 1 ? 1.55 : program.division === 2 ? 1 : 0.65;
+    const prestigeMultiplier = 0.8 + program.prestige * 0.08;
+    const nilPackage = clamp(Math.round((basePackage * divisionMultiplier * prestigeMultiplier) / 1000) * 1000, 5000, 200000);
+
+    offers.push({
+      teamId: program.id,
+      teamName: program.name,
+      teamShort: program.short,
+      division: program.division,
+      projectedRole,
+      nilPackage,
+      prestige: program.prestige
+    });
+  }
+
+  return offers;
+}
+
+export function ensurePlayerTransferOffers(pc) {
+  if (!pc) return false;
+  const yearIdx = YEARS.indexOf(pc.year);
+  if (!pc.decisionPending || yearIdx < 0 || yearIdx >= YEARS.length - 1) {
+    if (Array.isArray(pc.transferOffers) && pc.transferOffers.length) {
+      pc.transferOffers = [];
+      return true;
+    }
+    return false;
+  }
+
+  if (Array.isArray(pc.transferOffers) && pc.transferOffers.length === 3) return false;
+  const entry = pc.history && pc.history[pc.history.length - 1];
+  if (!entry) return false;
+  const savedOffers = Array.isArray(entry.transferOffers) && entry.transferOffers.length === 3
+    ? entry.transferOffers
+    : null;
+  const averages = entry.averages || playerAverages(entry.totals || pc.totals || {});
+  const awards = Array.isArray(entry.awards) ? entry.awards : [];
+  const seed = ((Number(pc.createdAt) || 1) + (Number(entry.season || pc.seasonNumber) || 1) * 7919) >>> 0;
+  pc.transferOffers = savedOffers
+    ? savedOffers.map((offer) => ({ ...offer }))
+    : generatePlayerTransferOffers(pc, makeRng(seed), averages, awards);
+  entry.transferOffers = pc.transferOffers.map((offer) => ({ ...offer }));
+  pc.updatedAt = Date.now();
+  return true;
 }
 
 export function finishPlayerSeason(pc, rng, save) {
@@ -653,31 +750,162 @@ export function finishPlayerSeason(pc, rng, save) {
   }
   pc.awardsCeremony = ceremony;
   pc.awardsCeremonyPending = true;
+  pc.decisionPending = true;
+  pc.draftResult = null;
+  pc.draftResultPending = false;
+  pc.careerOver = false;
+  pc.phase = 'offseason';
 
   pc.player.stars = clamp(Math.floor((playerOvr(pc) - 40) / 9) + 1, 1, 5);
 
   const yearIdx = YEARS.indexOf(pc.year);
-  let careerOver = false;
-
-  if (yearIdx >= YEARS.length - 1) {
-    pc.careerOver = true;
-    pc.phase = 'complete';
-    careerOver = true;
-  } else {
-    pc.year = YEARS[yearIdx + 1];
-    pc.seasonNumber += 1;
-    resetLeagueForNewSeason(pc.league, rng);
-    pc.week = 0;
-    pc.phase = 'regular';
-    pc.tournament = null;
-    pc.tournamentIntroShown = false;
-    pc.record = { w: 0, l: 0 };
-    pc.totals = { gp: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fgm: 0, fga: 0, tpm: 0 };
-    pc.gameLog = [];
-  }
+  const finalYear = yearIdx >= YEARS.length - 1;
+  pc.transferOffers = finalYear ? [] : generatePlayerTransferOffers(pc, rng, avg, awards);
+  entry.transferOffers = pc.transferOffers.map((offer) => ({ ...offer }));
   pc.updatedAt = Date.now();
 
-  return { awards, honors, avg, rank, entry, ceremony, careerOver, seasonNumber, champion, championBonus };
+  return { awards, honors, avg, rank, entry, ceremony, careerOver: false, finalYear, seasonNumber, champion, championBonus };
+}
+
+export const PLAYER_DRAFT_REQUIREMENTS = { overall: 82, reputation: 55 };
+
+export function playerDraftReport(pc) {
+  const latestSeason = pc.history && pc.history[pc.history.length - 1];
+  const averages = latestSeason && latestSeason.averages ? latestSeason.averages : playerAverages(pc.totals || {});
+  const seasonAwards = latestSeason && Array.isArray(latestSeason.awards) ? latestSeason.awards : [];
+  const ovr = playerOvr(pc);
+  const reputation = Math.round(pc.player.reputation || 0);
+  const eligible = ovr >= PLAYER_DRAFT_REQUIREMENTS.overall && reputation >= PLAYER_DRAFT_REQUIREMENTS.reputation;
+  const standout = Object.entries(pc.player.attrs || {}).sort((a, b) => b[1] - a[1])[0] || ['versatility', ovr];
+  const ppg = Number(averages.ppg || 0);
+  const projection = !eligible
+    ? 'NOT YET ELIGIBLE'
+    : ovr >= 92 && reputation >= 80
+      ? 'LOTTERY PICK'
+      : ovr >= 87 && reputation >= 68
+        ? 'FIRST ROUND'
+        : 'SECOND ROUND';
+  const feedback = eligible
+    ? `${standout[0].toUpperCase()} ${standout[1]} · ${ppg.toFixed(1)} PPG · ${seasonAwards.length ? `${seasonAwards.length} SEASON HONOR${seasonAwards.length === 1 ? '' : 'S'}` : 'SCOUTS LIKE YOUR TWO-WAY UPSIDE'}.`
+    : `SCOUTS REQUIRE OVR ${PLAYER_DRAFT_REQUIREMENTS.overall}+ AND REP ${PLAYER_DRAFT_REQUIREMENTS.reputation}+. CURRENT OVR ${ovr} · REP ${reputation}.`;
+  return {
+    eligible,
+    overall: ovr,
+    reputation,
+    requiredOverall: PLAYER_DRAFT_REQUIREMENTS.overall,
+    requiredReputation: PLAYER_DRAFT_REQUIREMENTS.reputation,
+    projection,
+    ppg,
+    rpg: Number(averages.rpg || 0),
+    apg: Number(averages.apg || 0),
+    feedback
+  };
+}
+
+function completePlayerCareer(pc, exit) {
+  pc.careerExit = exit;
+  pc.careerOver = true;
+  pc.phase = 'complete';
+  pc.decisionPending = false;
+  pc.updatedAt = Date.now();
+}
+
+function startNextPlayerSeason(pc, rng, leagueReady = false) {
+  const yearIdx = YEARS.indexOf(pc.year);
+  if (yearIdx < 0 || yearIdx >= YEARS.length - 1) return false;
+  if (!leagueReady) resetLeagueForNewSeason(pc.league, rng);
+  pc.year = YEARS[yearIdx + 1];
+  pc.seasonNumber += 1;
+  pc.week = 0;
+  pc.phase = 'regular';
+  pc.tournament = null;
+  pc.tournamentIntroShown = false;
+  pc.record = { w: 0, l: 0 };
+  pc.totals = { gp: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, fgm: 0, fga: 0, tpm: 0 };
+  pc.gameLog = [];
+  pc.decisionPending = false;
+  pc.transferOffers = [];
+  pc.draftResult = null;
+  pc.draftResultPending = false;
+  pc.careerExit = null;
+  pc.careerOver = false;
+  pc.updatedAt = Date.now();
+  return true;
+}
+
+export function resolvePlayerDecision(pc, choice, teamId = null) {
+  if (!pc || pc.phase !== 'offseason' || !pc.decisionPending) return { ok: false, msg: 'No offseason decision is pending.' };
+  const entry = pc.history && pc.history[pc.history.length - 1];
+  const currentTeam = pc.league.teams.find((team) => team.id === pc.teamId);
+  if (!entry || !currentTeam) return { ok: false, msg: 'Player season data is unavailable.' };
+  const yearIdx = YEARS.indexOf(pc.year);
+  const rng = makeRng(randomSeed());
+
+  if (choice === 'stay') {
+    if (yearIdx >= YEARS.length - 1) {
+      entry.decision = `COMPLETED COLLEGE CAREER AT ${currentTeam.name}`;
+      completePlayerCareer(pc, 'graduated');
+      return { ok: true, action: 'graduate', teamName: currentTeam.name };
+    }
+    entry.decision = `RETURNED TO ${currentTeam.name}`;
+    startNextPlayerSeason(pc, rng);
+    return { ok: true, action: 'stay', teamName: currentTeam.name };
+  }
+
+  if (choice === 'offer') {
+    if (yearIdx < 0 || yearIdx >= YEARS.length - 1) return { ok: false, msg: 'No college eligibility remains for a transfer.' };
+    const offer = (pc.transferOffers || []).find((candidate) => candidate.teamId === teamId);
+    const destination = offer ? TEAM_BY_ID[offer.teamId] : null;
+    if (!offer || !destination || destination.id === pc.teamId) return { ok: false, msg: 'That transfer offer is no longer available.' };
+
+    const nilPackage = Math.max(0, Math.round(Number(offer.nilPackage) || 0));
+    pc.player.nil += nilPackage;
+    pc.league = makeLeague(rng, destination.division);
+    pc.league.year = pc.seasonNumber + 1;
+    pc.teamId = destination.id;
+    pc.division = destination.division;
+    entry.decision = `ACCEPTED TRANSFER OFFER FROM ${destination.name} · ${offer.projectedRole} · $${Math.round(nilPackage / 1000)}K NIL`;
+    entry.transferOfferAccepted = {
+      ...offer,
+      fromTeamId: currentTeam.id,
+      fromTeamName: currentTeam.name,
+      acceptedSeason: pc.seasonNumber
+    };
+    startNextPlayerSeason(pc, rng, true);
+    return { ok: true, action: 'offer', teamName: destination.name, nilPackage };
+  }
+
+  if (choice === 'draft') {
+    const report = playerDraftReport(pc);
+    if (!report.eligible) return { ok: false, msg: 'Draft eligibility requires the scout thresholds.' };
+    const range = report.projection === 'LOTTERY PICK'
+      ? [1, 14]
+      : report.projection === 'FIRST ROUND'
+        ? [15, 30]
+        : [31, 60];
+    const pick = rng.int(range[0], range[1]);
+    const round = pick <= 30 ? 1 : 2;
+    entry.decision = `DECLARED FOR PRO DRAFT · ROUND ${round} · PICK ${pick}`;
+    entry.draftPick = pick;
+    entry.draftRound = round;
+    pc.draftResult = {
+      playerName: pc.player.name,
+      season: entry.season,
+      college: currentTeam.name,
+      pick,
+      round,
+      projection: report.projection,
+      overall: report.overall,
+      reputation: report.reputation,
+      ppg: report.ppg,
+      feedback: report.feedback
+    };
+    pc.draftResultPending = true;
+    completePlayerCareer(pc, 'drafted');
+    return { ok: true, action: 'draft', draftResult: pc.draftResult };
+  }
+
+  return { ok: false, msg: 'Choose a valid offseason decision.' };
 }
 
 // ---------------------------------------------------------------- coach career
